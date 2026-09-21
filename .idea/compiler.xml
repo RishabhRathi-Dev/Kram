@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project version="4">
+  <component name="CompilerConfiguration">
+    <annotationProcessing>
+      <profile name="Maven default annotation processors profile" enabled="true">
+        <sourceOutputDir name="target/generated-sources/annotations" />
+        <sourceTestOutputDir name="target/generated-test-sources/test-annotations" />
+        <outputRelativeToContentRoot value="true" />
+        <module name="kram-api" />
+        <module name="kram-broker" />
+        <module name="kram-benchmark" />
+        <module name="kram-engine" />
+        <module name="kram-persistence" />
+        <module name="kram-worker" />
+        <module name="kram-security" />
+        <module name="kram-broker-kafka" />
+        <module name="kram-server" />
+        <module name="kram-broker-setu" />
+      </profile>
+    </annotationProcessing>
+  </component>
+</project>
