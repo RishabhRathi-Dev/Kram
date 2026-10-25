@@ -2,6 +2,12 @@ package io.kram.engine.application;
 
 import io.kram.engine.domain.Workflow;
 import io.kram.engine.domain.WorkflowDefinition;
+import io.kram.engine.domain.Actor;
+import io.kram.engine.domain.DefinitionRevision;
+import io.kram.engine.domain.MigrationPlan;
+import io.kram.engine.domain.ExecutionLimits;
+import io.kram.engine.domain.CapacityExceededException;
+import io.kram.engine.port.out.WorkflowObserver;
 import io.kram.engine.port.in.TaskAssignment;
 import io.kram.engine.port.in.WorkflowOperations;
 import io.kram.engine.port.out.WorkflowRepository;
@@ -9,6 +15,9 @@ import java.time.Clock;
 import java.time.Duration;
 import java.util.ConcurrentModificationException;
 import java.util.Map;
+import java.util.List;
+import java.util.LinkedHashMap;
+import java.util.Set;
 import java.util.NoSuchElementException;
 import java.util.Objects;
 import java.util.Optional;
@@ -19,18 +28,47 @@ import java.util.function.UnaryOperator;
 public final class WorkflowService implements WorkflowOperations {
     private final WorkflowRepository repository;
     private final Clock clock;
+    private final ExecutionLimits limits;
+    private final WorkflowObserver observer;
 
     public WorkflowService(WorkflowRepository repository, Clock clock) {
+        this(repository, clock, ExecutionLimits.UNLIMITED, WorkflowObserver.NONE);
+    }
+
+    public WorkflowService(WorkflowRepository repository, Clock clock, ExecutionLimits limits, WorkflowObserver observer) {
         this.repository = Objects.requireNonNull(repository);
         this.clock = Objects.requireNonNull(clock);
+        this.limits = Objects.requireNonNull(limits);
+        this.observer = Objects.requireNonNull(observer);
     }
 
     @Override
     public Workflow submit(WorkflowDefinition definition) {
-        var workflow = Workflow.create(UUID.randomUUID(), Objects.requireNonNull(definition), clock.instant());
+        return submit(definition, Actor.SYSTEM);
+    }
+
+    @Override
+    public Workflow submit(WorkflowDefinition definition, Actor actor) {
+        var workflow = Workflow.create(UUID.randomUUID(), Objects.requireNonNull(definition), clock.instant(), Objects.requireNonNull(actor));
         if (!repository.insert(workflow)) throw new IllegalStateException("Workflow id collision");
+        observed(null, workflow, "SUBMITTED");
         return workflow;
     }
+
+    @Override
+    public WorkflowDefinition publish(WorkflowDefinition definition, MigrationPlan mapping, Actor actor) {
+        Objects.requireNonNull(mapping, "Every new version requires a migration mapping");
+        Objects.requireNonNull(actor);
+        var previous = repository.definition(definition.name()).orElseThrow(() -> new NoSuchElementException("Unknown definition"));
+        mapping.validate(previous, definition);
+        if (!repository.publish(previous, definition, mapping, actor, clock.instant())) {
+            throw new ConcurrentModificationException("Definition changed; refresh and retry publication");
+        }
+        return definition;
+    }
+
+    @Override
+    public List<DefinitionRevision> history(String name) { return repository.history(name); }
 
     @Override
     public Workflow get(UUID id) {
@@ -39,44 +77,108 @@ public final class WorkflowService implements WorkflowOperations {
 
     @Override
     public Workflow tick(UUID id) {
-        return update(id, workflow -> workflow.advance(clock.instant()));
+        return update(id, workflow -> workflow.advance(clock.instant()), Actor.SYSTEM, "TICK", null, Map.of());
     }
 
     @Override
     public Optional<TaskAssignment> claim(UUID id, String workerId, Duration duration) {
+        return claim(id, new Actor("machine", workerId), Set.of("machine"), Set.of(), duration);
+    }
+
+    @Override
+    public Optional<TaskAssignment> claim(UUID id, Actor actor, Set<String> kinds, Set<String> types, Duration duration) {
+        kinds = Set.copyOf(kinds);
+        types = Set.copyOf(types);
+        var acceptedKinds = kinds;
+        var acceptedTypes = types;
         UUID token = UUID.randomUUID();
-        var workflow = update(id, current -> current.claim(workerId, duration, token, clock.instant()));
+        Workflow workflow;
+        try {
+            workflow = update(id, current -> current.claim(actor.id(), acceptedKinds, acceptedTypes, duration, token, clock.instant()),
+                    actor, "CLAIMED", null, Map.of("receipt", Workflow.receipt(token)));
+        } catch (CapacityExceededException full) { return Optional.empty(); }
         return workflow.tasks().values().stream()
                 .filter(task -> task.lease() != null && token.equals(task.lease().token()))
-                .map(task -> new TaskAssignment(id, task.definition(), task.attempt(), task.lease())).findFirst();
+                .map(task -> new TaskAssignment(id, task.definition(), task.attempt(), task.lease(), task.executionKey())).findFirst();
     }
 
     @Override
     public void start(UUID id, String task, UUID token) {
-        update(id, workflow -> workflow.start(task, token, clock.instant()));
+        update(id, workflow -> workflow.start(task, token, clock.instant()), owner(id, token), "STARTED", task, Map.of());
     }
 
     @Override
     public void heartbeat(UUID id, String task, UUID token, Duration duration) {
-        update(id, workflow -> workflow.heartbeat(task, token, duration, clock.instant()));
+        update(id, workflow -> workflow.heartbeat(task, token, duration, clock.instant()), owner(id, token), "HEARTBEAT", task, Map.of());
     }
 
     @Override
     public void complete(UUID id, String task, UUID token, Map<String, String> output) {
-        update(id, workflow -> workflow.succeed(task, token, output, clock.instant()));
+        complete(id, task, token, output, "default");
+    }
+
+    @Override
+    public void complete(UUID id, String task, UUID token, Map<String, String> output, String outcome) {
+        var details = new LinkedHashMap<String, String>();
+        output.forEach((key, value) -> details.put("output." + key, value));
+        details.put("outcome", Objects.requireNonNull(outcome));
+        details.put("receipt", Workflow.receipt(token));
+        update(id, workflow -> workflow.succeed(task, token, output, outcome, clock.instant()), owner(id, token), "COMPLETED", task, details);
     }
 
     @Override
     public void fail(UUID id, String task, UUID token, String error) {
-        update(id, workflow -> workflow.fail(task, token, error, clock.instant()));
+        update(id, workflow -> workflow.fail(task, token, error, clock.instant()), owner(id, token), "FAILED", task, Map.of("error", error));
     }
 
-    private Workflow update(UUID id, UnaryOperator<Workflow> transition) {
+    @Override
+    public Workflow cancel(UUID id, Actor actor) {
+        return update(id, workflow -> workflow.cancel(clock.instant()), actor, "CANCELLED", null, Map.of());
+    }
+
+    @Override
+    public Workflow replay(UUID id, Actor actor) {
+        var original = get(id);
+        if (!original.terminal()) throw new IllegalStateException("Only terminal workflows may be replayed");
+        var definition = repository.definition(original.definition().name()).orElse(original.definition());
+        var workflow = Workflow.create(UUID.randomUUID(), definition, clock.instant(), actor);
+        var events = new java.util.ArrayList<>(workflow.auditTrail());
+        events.add(new io.kram.engine.domain.AuditEvent(2, clock.instant(), actor, "REPLAYED", null, definition.revision(), Map.of("originalWorkflowId", id.toString())));
+        workflow = new Workflow(workflow.id(), definition, workflow.status(), workflow.tasks(), workflow.createdAt(), workflow.version(),
+                events, workflow.cursor(), workflow.graphRuntime(), workflow.compensationLog());
+        if (!repository.insert(workflow)) throw new IllegalStateException("Workflow id collision");
+        observed(null, workflow, "SUBMITTED");
+        return workflow;
+    }
+
+    private Actor owner(UUID id, UUID token) {
+        var receipt = Workflow.receipt(token);
+        return get(id).auditTrail().stream().filter(e -> e.action().equals("CLAIMED")
+                && receipt.equals(e.details().get("receipt"))).map(e -> e.actor()).findFirst()
+                .orElse(Actor.SYSTEM);
+    }
+
+    private Workflow update(UUID id, UnaryOperator<Workflow> transition, Actor actor, String action, String task, Map<String, String> details) {
         for (int attempt = 0; attempt < 64; attempt++) {
             var current = get(id);
-            var next = transition.apply(current);
-            if (next == current || repository.compareAndSet(current.version(), next)) return next;
+            var eventDetails = new LinkedHashMap<>(details);
+            if (task != null && current.tasks().containsKey(task)) {
+                var execution = current.tasks().get(task);
+                eventDetails.put("executionKey", execution.executionKey());
+                eventDetails.put("attempt", Integer.toString(execution.attempt()));
+            }
+            var next = transition.apply(current).audited(current, actor, action, task, clock.instant(), eventDetails);
+            if (next == current) return next;
+            if (repository.compareAndSet(current.version(), next, action.equals("CLAIMED") ? limits : ExecutionLimits.UNLIMITED)) {
+                observed(current, next, action);
+                return next;
+            }
         }
         throw new ConcurrentModificationException("Workflow is busy; retry operation: " + id);
+    }
+
+    private void observed(Workflow before, Workflow after, String action) {
+        try { observer.transitioned(before, after, action); }
+        catch (RuntimeException failure) { System.getLogger(getClass().getName()).log(System.Logger.Level.WARNING, "Metrics observer failed", failure); }
     }
 }

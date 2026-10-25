@@ -1,0 +1,66 @@
+{
+  "name": "saga",
+  "revision": 1,
+  "concurrencyLimit": 1,
+  "tasks": [
+    {
+      "id": "reserve",
+      "type": "echo",
+      "dependencies": [],
+      "input": {
+        "message": "reserve"
+      },
+      "timeout": "PT1M",
+      "retryPolicy": {
+        "maxAttempts": 3,
+        "initialDelay": "PT1S",
+        "multiplier": 2,
+        "maxDelay": "PT30S"
+      },
+      "priority": 0,
+      "kind": "machine",
+      "compensationType": "echo"
+    },
+    {
+      "id": "charge",
+      "type": "echo",
+      "dependencies": [
+        "reserve"
+      ],
+      "input": {
+        "message": "charge"
+      },
+      "timeout": "PT1M",
+      "retryPolicy": {
+        "maxAttempts": 3,
+        "initialDelay": "PT1S",
+        "multiplier": 2,
+        "maxDelay": "PT30S"
+      },
+      "priority": 0,
+      "kind": "machine",
+      "compensationType": "echo"
+    },
+    {
+      "id": "ship",
+      "type": "fail",
+      "dependencies": [
+        "charge"
+      ],
+      "input": {
+        "message": "Demonstrate compensation"
+      },
+      "timeout": "PT1M",
+      "retryPolicy": {
+        "maxAttempts": 1,
+        "initialDelay": "PT0S",
+        "multiplier": 1,
+        "maxDelay": "PT0S"
+      },
+      "priority": 0,
+      "kind": "machine",
+      "compensationType": null
+    }
+  ],
+  "graph": null
+}

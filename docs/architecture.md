@@ -1,104 +1,160 @@
 # Hexagonal architecture
 
-The engine owns orchestration policy and the ports used to drive it and store its state.
-Infrastructure modules depend inward on these contracts. The engine has no runtime
-dependencies on API, worker, persistence, broker, security, or server modules.
+The engine owns domain policy, driving ports, and persistence/observation ports.
+Its domain imports only JDK types. Its POM has no runtime dependencies.
+Architecture tests enforce that boundary.
 
 ```text
-Client adapter (kram-api) ----+
-                             |
-Local worker (kram-worker) ---+--> WorkflowOperations (input port)
-                                      |
-                               WorkflowService (application)
-                                      |
-                               Workflow (domain aggregate)
-                                      |
-                               WorkflowRepository (output port)
-                                      ^
-                                      |
-                         InMemoryWorkflowRepository (adapter)
+HumanTaskApi / WorkflowApi / HTTPS / LocalWorker / HttpTaskClient
+                                 |
+                WorkflowOperations / TaskOperations / RuntimeOperations
+                                 |
+                  WorkflowService / RuntimeService
+                                 |
+              Workflow / GraphRuntime / migration / capacity policy
+                                 |
+           WorkflowRepository / RuntimeRepository / WorkflowObserver
+                                 ^
+                                 |
+             PostgreSQL / memory / Prometheus adapters
 
-kram-server: constructs and connects the concrete components
+RuntimeHost drives recovery on a timer.
+CronScheduleCalculator adapts cron-utils to ScheduleCalculator.
+OutboxDispatcher adapts durable DispatchEvent to MessagePublisher.
+SetuBroker and KafkaBroker implement broker-neutral transport contracts.
+KramServerMain and KramWorkerMain construct and manage concrete components.
 ```
 
-Arrows show calls; the repository implementation imports the engine's contract.
-The domain imports only JDK types. Architecture tests guard the engine import boundary.
+The engine never imports JDBC, JSON, Kafka, Setu, HTTP, TLS, JWT, or framework
+classes. JDBC and JSON encoding are confined to persistence adapters. Security
+and networking are inbound adapter responsibilities.
 
-## Modules
+## Aggregate and graph state
 
-| Module | Current role |
+Workflow instances hold an immutable definition revision, current task visits,
+their instance concurrency version, an append-only audit prefix, graph token
+contexts/join arrivals, and historical compensation entries.
+
+Dependency DAGs schedule after all prerequisites succeed. Routed graphs select
+outgoing edges by named outcome. Parallel destinations require a declared join.
+Each branch carries a stack of fork-visit frames. Arrivals are recorded under the
+fork visit ID; a join activates only after all expected branches arrive. Nested
+forks and loops therefore keep their synchronization state separate. Concurrent
+visits to an undeclared shared node are rejected rather than merging tokens.
+
+A sink cannot complete while tokens or join waits remain. Unvisited branches
+become SKIPPED. The configurable maxVisits guard bounds loops.
+
+## Leases, retries, and execution limits
+
+Claims create a fresh lease token and increment attempts. Start, heartbeat,
+completion, and failure validate the token and expiry. Execution timeout starts
+at start and is not extended by heartbeats. Recovery consumes an expired attempt,
+applies bounded backoff, and eventually records a dead letter.
+
+Instance concurrency is domain policy. Cross-instance worker/type limits are
+represented by ExecutionLimits and evaluated inside the repository's claim
+transaction. PostgreSQL capacity-increasing claims share a transaction advisory
+lock, preventing two independent sessions from both taking the last slot.
+Capacity exhaustion is ordinary no-work; optimistic version conflicts retry up
+to a bounded limit.
+
+Workers register capabilities and an expiring generation. Re-registration fences
+older generations. HTTP commands bind registration, lease ownership, and JWT
+subject. Machine leases cannot be extended beyond current membership expiry.
+Worker death is recovered through durable task lease expiry.
+
+## PostgreSQL adapter
+
+PostgresWorkflowRepository accepts a DataSource and implements engine-owned
+repository ports. Startup applies a serialized, versioned, checksum-verified SQL
+migration. All SQL uses bound parameters for application data.
+
+The database stores:
+
+| Table | Contents |
 | --- | --- |
-| `kram-engine` | Domain, input/output ports, application service; no runtime dependencies |
-| `kram-api` | Inbound client adapter and a read model without lease tokens |
-| `kram-worker` | Local driving adapter, handler contract, heartbeat callback |
-| `kram-persistence` | In-memory implementation of the engine-owned repository port |
-| `kram-broker` | Transport contracts: message, publisher, subscriber, delivery acknowledgment |
-| `kram-broker-setu`, `kram-broker-kafka` | Reserved concrete adapter modules, depending on broker contracts |
-| `kram-server` | Composition root and local demonstration |
-| `kram-benchmark` | Forked JMH scheduling, claims, recovery, and local workflow benchmarks |
-| `kram-security` | Reserved for subsequent implementation |
+| kram_definitions | Current immutable definition per name |
+| kram_definition_revisions | Every revision, migration plan, author, timestamp |
+| kram_workflows | Queryable name/revision/version/status plus complete JSON snapshot |
+| kram_workflow_events | Appended actor-attributed events and hash-chain material |
+| kram_outbox | Durable wakeups with lease token, expiry, attempts, retry time, last error |
+| kram_workers | Capabilities, generation, heartbeat expiry |
+| kram_schedules | One-shot/cron next firing, enabled state, optimistic version |
+| kram_schema_versions | Applied SQL migration checksums |
 
-Keep ports at meaningful boundaries. Domain entities do not need interfaces,
-and the workflow state machine does not need a framework or dependency injection container.
+Ordinary changes lock the definition family and compare the instance version.
+Publication uses the same family lock, validates all replacements, and commits
+the catalog, history, every instance, audit, and outbox together. Concurrent
+submissions cannot insert a stale revision. No other process sees partial migration.
 
-## State and execution
+Audit events and outbox intent are appended in the same transaction as state.
+Audit verification checks sequence, canonical event data, hash links, and the
+snapshot's complete audit prefix, including missing-tail detection. The adapter
+does not expose audit-edit operations. Database administrators remain trusted.
 
-Submission stores a `CREATED` workflow. `tick` or `claim` advances scheduling and
-recovers expired work. Dependencies must all be `SUCCESS` before a task becomes
-`SCHEDULED`. Claims select the highest priority eligible task (task ID breaks ties)
-and enforce the workflow's concurrency limit across `LEASED` and `RUNNING` tasks.
+The in-memory adapter implements the same boundaries with a monitor, including
+capacity, outbox leases, schedules, and worker generation checks. It is used for
+fast domain/runtime tests and the small demonstration, not by KramServerMain.
 
-```text
-PENDING -> SCHEDULED -> LEASED -> RUNNING -> SUCCESS
-                          |        |
-                          +--------+--> RETRYING -> SCHEDULED
-                                   |
-                                   +--> DEAD_LETTER
-```
+## Schedules and recovery
 
-Each claim increments the attempt count and creates a fresh lease token. Every
-worker command checks that token and lease expiry. Execution timeout starts at
-`start`, independently of lease renewals. Heartbeats cannot revive expired work.
-An expired lease consumes an attempt; recovery waits the configured backoff before
-reclaiming. `maxAttempts` includes the first execution.
+RuntimeService evaluates due schedules using an injected ScheduleCalculator.
+Firing inserts a deterministically identified workflow and advances/disables the
+schedule in one transaction. Two coordinators cannot create two firings for the
+same schedule version. Cron calculations use an IANA timezone; missed firings are
+caught up in bounded passes. New firings use the latest definition revision.
 
-A permanent failure fails the workflow and cancels all unfinished sibling tasks.
-Cancellation fences their results; it cannot undo external side effects or stop
-handler code already executing. A duplicate success report with the same token
-is accepted without changing the stored result. Reports from older attempts fail.
+RuntimeHost periodically drives due schedules and scans active instances with a
+keyset cursor to recover leases, retries, compensation, and ready work. Its
+timers catch failures and retry later. No recovery state lives only in the timer.
 
-The stable `workflowId/taskId` idempotency key is available in the handler context.
-Handlers must apply it at the system where side effects happen. Lease fencing protects
-orchestration state, not arbitrary external writes.
+## Messaging
 
-All transitions produce immutable snapshots. The repository atomically replaces
-the snapshot only when its expected version still matches. The service retries
-version conflicts up to 64 times and then surfaces a retryable conflict. This prevents
-two local workers from claiming the same attempt. A PostgreSQL implementation must
-preserve these semantics across processes, using transactions and conditional updates.
+MessagePublisher/MessageSubscriber are transport contracts, outside orchestration.
+Setu uses the public framed TCP protocol so Kram remains Java 25 compatible while
+Setu can run Java 26 independently. TLS sockets verify the broker hostname.
+Kafka uses its client with idempotent, all-acks publication and explicit offset
+commits; a nack seeks back to the record and prevents later same-partition commits.
 
-`get` is read-only: it does not expire leases or schedule work. Recovery needs
-explicit `tick`/`claim` calls; there is no background scheduler yet. Retry timestamps,
-attempt counts, and leases live in repository snapshots, but the current adapter
-loses them on process exit. Task state stores the current/latest attempt, not a
-complete historical execution log. Payloads and results are string maps initially;
-dependency outputs are inspectable but are not automatically mapped into task input.
+OutboxDispatcher leases durable wakeups, publishes, and conditionally acknowledges
+the lease. Broker acceptance followed by a crash can redeliver the same event ID.
+Publication failure records a retry with bounded backoff. Wakeups contain workflow
+identity/version, never task lease credentials.
 
-## Infrastructure extensions
+A worker acknowledges a notification after scheduling a task pass. It still
+claims through the authenticated engine API. A bounded worker queue and periodic
+database-backed scan make lost/duplicated notifications harmless. Broker
+acknowledgment is independent of task completion.
 
-1. Implement `WorkflowRepository` in `kram-persistence` with PostgreSQL and integration
-   tests for cross-process atomic claims, retry recovery, and restart durability.
-2. Add a task-dispatch output port in the engine when asynchronous dispatch is introduced.
-   Broker adapters can translate domain assignments into `kram-broker` messages.
-   Persist dispatch intent transactionally (for example, an outbox); state changes and
-   publication cannot safely be two unrelated writes. Delivery must still acquire a lease.
-3. Implement Setu using its supported external client/protocol, and Kafka using its
-   client, entirely outside the engine. Transport acknowledgments do not determine
-   task completion. The local demo currently sends no broker messages.
-4. Add HTTP request/response mapping and authentication at inbound adapters; wire
-   configuration, credentials, and concrete implementations in the server.
+## Security and lifecycle
 
-The README's original engine-to-broker diagram describes transport flow. Actual
-code dependencies point from concrete adapters toward contracts, with no engine
-dependency on either broker implementation. Hexagonal architecture fits these
-replacement and testability requirements without requiring every future feature now.
+KramHttpServer authenticates fixed-algorithm RS256 access tokens against explicit
+JWKs. Issuer, audience, expiry, issue/not-before times, token ID, signature,
+actor kind, and scopes are checked. mTLS optionally requires the client
+certificate DNS/URI SAN to match the JWT subject. Public summaries exclude audit
+content and tokens; audit pages require audit:read.
+
+Keys, token revocation files, and TLS stores are reloaded for new verification/
+handshake operations. HTTP responses close the connection so new requests get a
+new handshake. Removing a signing key or revoking a token ID takes effect without
+restarting the service. Leaf certificates can be replaced under the same trusted
+CA; removing a CA from the truststore revokes that trust anchor for new handshakes.
+
+HTTP/plaintext development is loopback-only. PostgreSQL credentials, private keys,
+broker authentication, and token files are supplied at the composition root.
+Production certificate/identity issuance remains the deployment's responsibility.
+
+## Compensation and observability
+
+A task can specify compensationType. Each successful visit appends immutable
+input/output material to the compensation log. Permanent failure cancels other
+execution and creates compensation tasks in reverse completion order. Those tasks
+use the same leases, retries, deadlines and audit. Final status is COMPENSATED or
+COMPENSATION_FAILED; terminal replay creates a new instance with explicit lineage.
+
+WorkflowObserver emits process-local counters and duration summaries after a
+successful persistence operation; observer failure never changes persisted results.
+PrometheusMetrics also reads durable queue, active-task, workflow and worker gauges.
+OutboxDispatcher records broker publication failures and duration. Readiness checks
+the database, and liveness reports the HTTP process.

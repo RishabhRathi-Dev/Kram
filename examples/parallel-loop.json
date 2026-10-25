@@ -1,0 +1,137 @@
+{
+  "name": "parallel-loop",
+  "revision": 1,
+  "concurrencyLimit": 4,
+  "tasks": [
+    {
+      "id": "fork",
+      "type": "echo",
+      "dependencies": [],
+      "input": {
+        "message": "fork"
+      },
+      "timeout": "PT1M",
+      "retryPolicy": {
+        "maxAttempts": 3,
+        "initialDelay": "PT1S",
+        "multiplier": 2,
+        "maxDelay": "PT30S"
+      },
+      "priority": 0,
+      "kind": "machine",
+      "compensationType": null
+    },
+    {
+      "id": "a",
+      "type": "echo",
+      "dependencies": [],
+      "input": {
+        "message": "a"
+      },
+      "timeout": "PT1M",
+      "retryPolicy": {
+        "maxAttempts": 3,
+        "initialDelay": "PT1S",
+        "multiplier": 2,
+        "maxDelay": "PT30S"
+      },
+      "priority": 0,
+      "kind": "machine",
+      "compensationType": null
+    },
+    {
+      "id": "b",
+      "type": "echo",
+      "dependencies": [],
+      "input": {
+        "message": "b"
+      },
+      "timeout": "PT1M",
+      "retryPolicy": {
+        "maxAttempts": 3,
+        "initialDelay": "PT1S",
+        "multiplier": 2,
+        "maxDelay": "PT30S"
+      },
+      "priority": 0,
+      "kind": "machine",
+      "compensationType": null
+    },
+    {
+      "id": "review",
+      "type": "echo",
+      "dependencies": [],
+      "input": {
+        "message": "review"
+      },
+      "timeout": "PT24H",
+      "retryPolicy": {
+        "maxAttempts": 3,
+        "initialDelay": "PT1S",
+        "multiplier": 2,
+        "maxDelay": "PT30S"
+      },
+      "priority": 0,
+      "kind": "human",
+      "compensationType": null
+    },
+    {
+      "id": "finish",
+      "type": "echo",
+      "dependencies": [],
+      "input": {
+        "message": "finish"
+      },
+      "timeout": "PT1M",
+      "retryPolicy": {
+        "maxAttempts": 3,
+        "initialDelay": "PT1S",
+        "multiplier": 2,
+        "maxDelay": "PT30S"
+      },
+      "priority": 0,
+      "kind": "machine",
+      "compensationType": null
+    }
+  ],
+  "graph": {
+    "entry": "fork",
+    "sink": "finish",
+    "edges": [
+      {
+        "from": "fork",
+        "outcome": "default",
+        "to": "a"
+      },
+      {
+        "from": "fork",
+        "outcome": "default",
+        "to": "b"
+      },
+      {
+        "from": "a",
+        "outcome": "default",
+        "to": "review"
+      },
+      {
+        "from": "b",
+        "outcome": "default",
+        "to": "review"
+      },
+      {
+        "from": "review",
+        "outcome": "again",
+        "to": "fork"
+      },
+      {
+        "from": "review",
+        "outcome": "approve",
+        "to": "finish"
+      }
+    ],
+    "forkJoins": {
+      "fork": "review"
+    },
+    "maxVisits": 10000
+  }
+}

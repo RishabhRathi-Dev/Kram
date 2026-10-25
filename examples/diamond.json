@@ -1,0 +1,87 @@
+{
+  "name": "diamond",
+  "revision": 1,
+  "concurrencyLimit": 2,
+  "tasks": [
+    {
+      "id": "validate",
+      "type": "echo",
+      "dependencies": [],
+      "input": {
+        "message": "validate"
+      },
+      "timeout": "PT1M",
+      "retryPolicy": {
+        "maxAttempts": 3,
+        "initialDelay": "PT1S",
+        "multiplier": 2,
+        "maxDelay": "PT30S"
+      },
+      "priority": 0,
+      "kind": "machine",
+      "compensationType": null
+    },
+    {
+      "id": "a",
+      "type": "echo",
+      "dependencies": [
+        "validate"
+      ],
+      "input": {
+        "message": "a"
+      },
+      "timeout": "PT1M",
+      "retryPolicy": {
+        "maxAttempts": 3,
+        "initialDelay": "PT1S",
+        "multiplier": 2,
+        "maxDelay": "PT30S"
+      },
+      "priority": 0,
+      "kind": "machine",
+      "compensationType": null
+    },
+    {
+      "id": "b",
+      "type": "echo",
+      "dependencies": [
+        "validate"
+      ],
+      "input": {
+        "message": "b"
+      },
+      "timeout": "PT1M",
+      "retryPolicy": {
+        "maxAttempts": 3,
+        "initialDelay": "PT1S",
+        "multiplier": 2,
+        "maxDelay": "PT30S"
+      },
+      "priority": 0,
+      "kind": "machine",
+      "compensationType": null
+    },
+    {
+      "id": "finish",
+      "type": "echo",
+      "dependencies": [
+        "a",
+        "b"
+      ],
+      "input": {
+        "message": "finish"
+      },
+      "timeout": "PT1M",
+      "retryPolicy": {
+        "maxAttempts": 3,
+        "initialDelay": "PT1S",
+        "multiplier": 2,
+        "maxDelay": "PT30S"
+      },
+      "priority": 0,
+      "kind": "machine",
+      "compensationType": null
+    }
+  ],
+  "graph": null
+}

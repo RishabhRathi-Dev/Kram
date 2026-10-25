@@ -32,10 +32,16 @@
         <jacoco.version>0.8.14</jacoco.version>
         <argLine></argLine>
         <excludedTestGroups>stress</excludedTestGroups>
+        <jackson.version>2.20.1</jackson.version>
+        <postgresql.version>42.7.14</postgresql.version>
     </properties>
 
     <dependencyManagement>
         <dependencies>
+            <dependency>
+                <groupId>com.fasterxml.jackson</groupId><artifactId>jackson-bom</artifactId>
+                <version>${jackson.version}</version><type>pom</type><scope>import</scope>
+            </dependency>
             <dependency>
                 <groupId>org.junit</groupId>
                 <artifactId>junit-bom</artifactId>

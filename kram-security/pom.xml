@@ -10,5 +10,10 @@
     </parent>
 
     <artifactId>kram-security</artifactId>
+    <dependencies>
+        <dependency><groupId>com.nimbusds</groupId><artifactId>nimbus-jose-jwt</artifactId><version>10.5</version></dependency>
+        <dependency><groupId>org.rishabh</groupId><artifactId>kram-engine</artifactId><version>${project.version}</version></dependency>
+        <dependency><groupId>org.junit.jupiter</groupId><artifactId>junit-jupiter</artifactId><scope>test</scope></dependency>
+    </dependencies>
 
 </project>

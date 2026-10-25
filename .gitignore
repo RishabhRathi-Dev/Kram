@@ -104,7 +104,7 @@ cmake-build-*/
 *.iws
 
 # IntelliJ
-out/
+/out/
 
 # mpeltonen/sbt-idea plugin
 .idea_modules/
@@ -143,3 +143,12 @@ modules.xml
 # Python CI/report tooling caches
 __pycache__/
 *.pyc
+
+# Runtime databases, provisioning, certificates, tokens and local overrides
+.runtime/
+certs/
+.env
+*.p12
+*.jks
+*.key
+*.jwk

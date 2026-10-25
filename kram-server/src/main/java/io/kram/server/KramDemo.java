@@ -1,6 +1,7 @@
 package io.kram.server;
 
 import io.kram.api.workflow.WorkflowApi;
+import io.kram.api.dto.WorkflowSummary;
 import io.kram.engine.application.WorkflowService;
 import io.kram.engine.domain.RetryPolicy;
 import io.kram.engine.domain.TaskDefinition;
@@ -30,7 +31,7 @@ public final class KramDemo {
                 task("process-b", Set.of("validate")), task("finalize", Set.of("process-a", "process-b"))), 2);
         var submitted = api.submit(definition);
         while (worker.runOnce(submitted.id())) { /* Drain currently available tasks. */ }
-        System.out.println(api.get(submitted.id()));
+        System.out.println(WorkflowSummary.from(engine.get(submitted.id())));
     }
 
     private static TaskDefinition task(String id, Set<String> dependencies) {

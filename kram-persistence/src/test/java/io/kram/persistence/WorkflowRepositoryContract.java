@@ -56,6 +56,17 @@ public abstract class WorkflowRepositoryContract {
         assertThrows(IllegalArgumentException.class, () -> repository.compareAndSet(workflow.version(), workflow));
     }
 
+    @Test
+    void existingAuditEventsCannotBeRemovedOrReplaced() {
+        var repository = repository();
+        var original = workflow();
+        repository.insert(original);
+        var replacement = new Workflow(original.id(), original.definition(), original.status(), original.tasks(),
+                original.createdAt(), original.version() + 1, List.of(), original.cursor());
+        assertThrows(IllegalArgumentException.class, () -> repository.compareAndSet(original.version(), replacement));
+        assertEquals(original, repository.find(original.id()).orElseThrow());
+    }
+
     private static Workflow workflow() {
         var task = new TaskDefinition("a", "test", Set.of(), Map.of(), Duration.ofMinutes(1), RetryPolicy.none(), 0);
         return Workflow.create(UUID.randomUUID(), new WorkflowDefinition("contract", List.of(task), 1), Instant.now());

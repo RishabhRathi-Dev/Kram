@@ -1,0 +1,129 @@
+apiVersion: v1
+kind: Service
+metadata: {name: kram-postgres}
+spec:
+  selector: {app: kram-postgres}
+  ports: [{port: 5432, targetPort: 5432}]
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: {name: kram-postgres}
+spec:
+  serviceName: kram-postgres
+  replicas: 1
+  selector: {matchLabels: {app: kram-postgres}}
+  template:
+    metadata: {labels: {app: kram-postgres}}
+    spec:
+      containers:
+        - name: postgres
+          image: postgres:17
+          env:
+            - {name: POSTGRES_DB, value: kram}
+            - {name: POSTGRES_USER, value: kram}
+            - name: POSTGRES_PASSWORD
+              valueFrom: {secretKeyRef: {name: kram-runtime, key: db-password}}
+          ports: [{containerPort: 5432}]
+          readinessProbe: {exec: {command: [pg_isready, -U, kram, -d, kram]}, initialDelaySeconds: 5, periodSeconds: 5}
+          resources: {requests: {cpu: 100m, memory: 128Mi}, limits: {cpu: '1', memory: 512Mi}}
+          volumeMounts: [{name: data, mountPath: /var/lib/postgresql/data}]
+  volumeClaimTemplates:
+    - metadata: {name: data}
+      spec: {accessModes: [ReadWriteOnce], resources: {requests: {storage: 10Gi}}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: kram-api}
+spec:
+  selector: {app: kram-server}
+  ports: [{name: https, port: 8443, targetPort: 8443}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: kram-server}
+spec:
+  replicas: 2
+  selector: {matchLabels: {app: kram-server}}
+  template:
+    metadata: {labels: {app: kram-server}}
+    spec:
+      terminationGracePeriodSeconds: 40
+      securityContext: {runAsNonRoot: true, runAsUser: 10001, runAsGroup: 10001, fsGroup: 10001}
+      containers:
+        - name: server
+          image: kram:local
+          imagePullPolicy: IfNotPresent
+          ports: [{containerPort: 8443}]
+          env:
+            - {name: KRAM_DB_URL, value: 'jdbc:postgresql://kram-postgres:5432/kram'}
+            - {name: KRAM_DB_USER, value: kram}
+            - {name: KRAM_DB_PASSWORD_FILE, value: /run/kram/db-password}
+            - {name: KRAM_JWT_JWKS, value: /run/kram/jwks.json}
+            - {name: KRAM_JWT_REVOKED, value: /run/kram/revocations.txt}
+            - {name: KRAM_JWT_ISSUER, value: kram-dev}
+            - {name: KRAM_JWT_AUDIENCE, value: kram}
+            - {name: KRAM_TLS_KEYSTORE, value: /run/kram/server.p12}
+            - {name: KRAM_TLS_KEY_PASSWORD_FILE, value: /run/kram/tls-password}
+            - {name: KRAM_TLS_TRUSTSTORE, value: /run/kram/trust.p12}
+            - {name: KRAM_TLS_TRUST_PASSWORD_FILE, value: /run/kram/tls-password}
+            - {name: KRAM_BROKER, value: none}
+          volumeMounts: [{name: credentials, mountPath: /run/kram, readOnly: true}]
+          readinessProbe: {exec: {command: [java, -cp, '/app/kram.jar:/app/lib/*', io.kram.server.HealthCheckMain]}, initialDelaySeconds: 10, periodSeconds: 10, timeoutSeconds: 8}
+          livenessProbe: {tcpSocket: {port: 8443}, initialDelaySeconds: 20, periodSeconds: 10}
+          resources: {requests: {cpu: 100m, memory: 128Mi}, limits: {cpu: '2', memory: 768Mi}}
+          securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
+      volumes:
+        - name: credentials
+          projected:
+            defaultMode: 0440
+            sources:
+              - secret:
+                  name: kram-runtime
+                  items:
+                    - {key: db-password, path: db-password}
+                    - {key: jwks.json, path: jwks.json}
+                    - {key: revocations.txt, path: revocations.txt}
+                    - {key: server.p12, path: server.p12}
+                    - {key: trust.p12, path: trust.p12}
+                    - {key: tls-password, path: tls-password}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: kram-worker}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: kram-worker}}
+  template:
+    metadata: {labels: {app: kram-worker}}
+    spec:
+      terminationGracePeriodSeconds: 40
+      securityContext: {runAsNonRoot: true, runAsUser: 10001, runAsGroup: 10001, fsGroup: 10001}
+      containers:
+        - name: worker
+          image: kram:local
+          imagePullPolicy: IfNotPresent
+          args: [io.kram.server.KramWorkerMain]
+          env:
+            - {name: KRAM_SERVER_URL, value: 'https://kram-api:8443'}
+            - {name: KRAM_WORKER_ID, value: local-worker}
+            - {name: KRAM_WORKER_TOKEN_FILE, value: /run/kram/worker-token}
+            - {name: KRAM_TLS_KEYSTORE, value: /run/kram/local-worker.p12}
+            - {name: KRAM_TLS_KEY_PASSWORD_FILE, value: /run/kram/tls-password}
+            - {name: KRAM_TLS_TRUSTSTORE, value: /run/kram/trust.p12}
+            - {name: KRAM_TLS_TRUST_PASSWORD_FILE, value: /run/kram/tls-password}
+            - {name: KRAM_BROKER, value: none}
+          volumeMounts: [{name: credentials, mountPath: /run/kram, readOnly: true}]
+          resources: {requests: {cpu: 100m, memory: 128Mi}, limits: {cpu: '2', memory: 512Mi}}
+          securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
+      volumes:
+        - name: credentials
+          projected:
+            defaultMode: 0440
+            sources:
+              - secret:
+                  name: kram-runtime
+                  items:
+                    - {key: worker-token, path: worker-token}
+                    - {key: local-worker.p12, path: local-worker.p12}
+                    - {key: trust.p12, path: trust.p12}
+                    - {key: tls-password, path: tls-password}

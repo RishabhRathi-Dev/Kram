@@ -2,13 +2,16 @@
 
 Use JDK 25 and Maven 3.9 or newer. Set `JAVA_HOME` to the JDK and put Maven and
 `$JAVA_HOME/bin` on your PATH. No running database or broker is required for the
-current local implementation.
+small local demo. The runtime server uses PostgreSQL. Integration tests start
+isolated native PostgreSQL and Kafka processes and provision temporary TLS
+certificates using Python 3.10+ and JDK keytool. No Docker installation is required
+for these tests; Maven downloads the native PostgreSQL binaries on first use.
 
 ## Tests
 
 | Command | Checks |
 | --- | --- |
-| `mvn test` | Domain unit tests, generated DAG cases, broker envelopes, repository contracts, architecture boundaries |
+| `mvn test` | Domain unit tests, generated DAG cases, broker envelopes/Kafka mocks, JWT verification, memory repository contracts, architecture boundaries |
 | `mvn clean verify` | Everything above plus runtime integration and failure recovery |
 | `mvn -Pcoverage clean verify` | The normal suite with HTML/XML coverage reports |
 | `mvn -Pstress clean verify` | Normal suite plus concurrent workers with 2, 8, and 16 threads |
@@ -52,10 +55,21 @@ the GC profiler. Smoke checks run otherwise. CI validates that every benchmark
 produced a finite positive measurement; it does not gate shared-runner timings.
 No deployment or external-service credentials are needed.
 
-These tests exercise the in-memory implementation. PostgreSQL, Setu, Kafka, and
-TLS/JWT tests must be added when their adapters are implemented. A GitHub-hosted run
-starts after these files are pushed; local verification does not validate hosted
-runner behavior or repository branch-protection settings.
+The normal verify suite includes native PostgreSQL contract/session/restart tests,
+a real single-node Kafka broker in a separate JVM, HTTPS/mTLS/JWT remote execution
+against PostgreSQL, cron recovery, outbox retry and saga compensation. Test data
+is isolated under temporary or module target directories. Java child processes
+are closed by test cleanup. The TLS tests invoke scripts/provision-dev.py.
+
+To test the external Setu adapter, start a dedicated Setu broker from its separate
+repository and set KRAM_TEST_SETU_HOST and optionally KRAM_TEST_SETU_PORT before
+running verify. That test is explicitly skipped when no external broker is supplied.
+Setu itself requires Java 26; the Kram test client and runtime remain Java 25.
+
+A GitHub-hosted run starts after these files are pushed; local verification does
+not validate hosted runner behavior or repository branch-protection settings.
+Docker/Compose and Kubernetes manifests need their runtimes in the target
+environment; JVM integration tests do not prove a container deployment.
 
 ## JMH benchmarks
 

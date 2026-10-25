@@ -1,0 +1,20 @@
+services:
+  setu:
+    build:
+      context: ${SETU_SOURCE:-../Setu}
+      dockerfile: Dockerfile
+    volumes: [setu-data:/var/lib/setu, setu-logs:/var/log/setu]
+    restart: unless-stopped
+  server:
+    environment:
+      KRAM_BROKER: setu
+      KRAM_SETU_HOST: setu
+    depends_on: {setu: {condition: service_started}}
+  worker:
+    environment:
+      KRAM_BROKER: setu
+      KRAM_SETU_HOST: setu
+    depends_on: {setu: {condition: service_started}}
+volumes:
+  setu-data: {}
+  setu-logs: {}
