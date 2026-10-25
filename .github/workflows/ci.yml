@@ -1,0 +1,123 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      full_benchmarks:
+        description: Run the longer JMH measurements instead of a smoke check
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: Tests and coverage (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: maven
+      - name: Unit, architecture, repository, and runtime integration tests
+        run: mvn -B -ntp -Pcoverage clean verify
+      - name: Benchmark report tooling tests
+        run: python -m unittest discover -s scripts/tests -v
+      - name: Run complete local demo
+        shell: pwsh
+        run: ./scripts/run-demo.ps1 -SkipBuild
+      - name: Upload test and coverage reports
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-reports-${{ matrix.os }}
+          path: |
+            **/target/surefire-reports/**
+            **/target/failsafe-reports/**
+            **/target/site/jacoco/**
+            **/target/site/jacoco-aggregate/**
+          retention-days: 14
+          if-no-files-found: warn
+
+  stress:
+    name: Concurrent workers and recovery
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: maven
+      - name: Include stress scenarios with 2, 8, and 16 competing workers
+        run: mvn -B -ntp -Pstress clean verify
+      - name: Upload stress reports
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: stress-reports
+          path: '**/target/failsafe-reports/**'
+          retention-days: 14
+
+  benchmark:
+    name: JMH benchmarks
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: maven
+      - name: Build standalone benchmark executable
+        run: mvn -B -ntp -pl kram-benchmark -am -DskipTests package
+      - name: Record runner and JVM details
+        shell: bash
+        run: |
+          java -version 2> kram-benchmark/target/environment.txt
+          uname -a >> kram-benchmark/target/environment.txt
+          lscpu >> kram-benchmark/target/environment.txt
+      - name: Benchmark smoke check
+        if: ${{ !inputs.full_benchmarks }}
+        run: >-
+          java -jar kram-benchmark/target/benchmarks.jar
+          'io.kram.benchmark.*' -p taskCount=16
+          -wi 1 -i 1 -w 200ms -r 200ms -f 1 -foe true
+          -rf json -rff kram-benchmark/target/results.json
+      - name: Full benchmark measurements
+        if: ${{ inputs.full_benchmarks }}
+        run: >-
+          java -jar kram-benchmark/target/benchmarks.jar
+          'io.kram.benchmark.*' -prof gc -foe true
+          -rf json -rff kram-benchmark/target/results.json
+      - name: Validate results and publish summary
+        run: python scripts/summarize-benchmarks.py kram-benchmark/target/results.json
+      - name: Upload benchmark results and environment
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: jmh-results
+          path: |
+            kram-benchmark/target/results.json
+            kram-benchmark/target/results.md
+            kram-benchmark/target/environment.txt
+          retention-days: 30
+          if-no-files-found: warn

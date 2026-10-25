@@ -12,6 +12,44 @@ Kram is intentionally designed to work with different message brokers.
 
 **Setu is the default broker implementation, while Kafka is an alternative.**
 
+## Implementation status and quick start
+
+The first implementation is a local, in-process foundation using hexagonal architecture.
+The sections below describe the wider target system; they are not all implemented yet.
+
+Implemented:
+
+* Immutable workflow/task state and DAG validation (duplicate IDs, missing dependencies, cycles)
+* Dependency scheduling, task priority, and a per-workflow execution concurrency limit
+* Atomic task claims, lease tokens, explicit starts, heartbeats, and timeout recovery
+* Bounded exponential retries, permanent failure/dead-letter state, and cancellation of remaining tasks
+* Idempotent completion reports and stable task idempotency keys for handlers
+* A thread-safe in-memory repository, client API adapter, synchronous local worker, and runnable DAG demo
+* Broker-neutral transport contracts for future Setu/Kafka adapters
+
+Requires **JDK 25** and **Maven 3.9+**. From the repository root:
+
+```powershell
+mvn test
+./scripts/run-demo.ps1
+```
+
+For the full suite, use `mvn -Pcoverage clean verify`; add the `stress` profile for
+competing-worker checks. GitHub Actions runs Linux/Windows verification and JMH
+benchmark checks. IntelliJ users can select the shared **Kram Run All** configuration.
+See [development, CI, benchmarking, and IntelliJ setup](docs/development.md).
+
+The demo executes `validate -> [process-a, process-b] -> finalize` and prints a
+`COMPLETED` workflow. It drains available work sequentially; the engine supports
+competing local workers through atomic claims. A `false` result from `runOnce`
+only means no work is available now: retrying tasks may become eligible later.
+
+See [the architecture guide](docs/architecture.md) for boundaries and extension points.
+PostgreSQL durability, real broker adapters, HTTP/TLS/JWT, worker registration,
+background scheduling, cron schedules, compensation, and metrics are future work.
+In-memory state does not survive process restarts. Handlers must deduplicate their
+own external side effects; Kram does not promise exactly-once execution.
+
 ---
 
 # 1. Goals

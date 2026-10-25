@@ -1,0 +1,10 @@
+<component name="ProjectRunConfigurationManager">
+  <configuration default="false" name="Kram Benchmarks Smoke" type="JarApplication">
+    <option name="JAR_PATH" value="$PROJECT_DIR$/kram-benchmark/target/benchmarks.jar" />
+    <option name="PROGRAM_PARAMETERS" value="io.kram.benchmark.* -p taskCount=16 -wi 1 -i 1 -w 200ms -r 200ms -f 1 -foe true -rf json -rff kram-benchmark/target/results.json" />
+    <option name="WORKING_DIRECTORY" value="$PROJECT_DIR$" />
+    <method v="2">
+      <option name="Maven.BeforeRunTask" enabled="true" file="$PROJECT_DIR$/pom.xml" goal="-pl kram-benchmark -am -DskipTests package" />
+    </method>
+  </configuration>
+</component>
