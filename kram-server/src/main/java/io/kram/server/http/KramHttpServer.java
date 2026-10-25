@@ -1,0 +1,206 @@
+package io.kram.server.http;
+
+import com.sun.net.httpserver.*;
+import io.kram.api.dto.WorkflowSummary;
+import io.kram.engine.application.RuntimeService;
+import io.kram.engine.domain.*;
+import io.kram.engine.port.in.WorkflowOperations;
+import io.kram.engine.port.out.RuntimeRepository;
+import io.kram.persistence.json.JsonCodec;
+import io.kram.persistence.postgres.PersistenceException;
+import io.kram.security.*;
+import io.kram.server.metrics.PrometheusMetrics;
+import javax.net.ssl.SSLContext;
+import java.io.IOException;
+import java.net.*;
+import java.nio.charset.StandardCharsets;
+import java.security.cert.X509Certificate;
+import java.time.*;
+import java.util.*;
+import java.util.concurrent.*;
+import java.util.function.Supplier;
+
+/** Inbound transport: derives actor identity from JWT/mTLS and invokes engine ports. */
+public final class KramHttpServer implements AutoCloseable {
+    public record PublishRequest(WorkflowDefinition definition, MigrationPlan migration) { }
+    public record ClaimRequest(long leaseSeconds, long generation) { }
+    public record WorkerRequest(Set<String> kinds, Set<String> types, long lifetimeSeconds, long generation) { }
+    public record TaskCommand(UUID token, Map<String, String> output, String outcome, String error, long leaseSeconds, long generation) { }
+    public record ScheduleRequest(String definitionName, String cron, String zone, Instant at) { }
+    public record VersionRequest(long version) { }
+    private final HttpServer server;
+    private final ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor();
+    private final Semaphore requests = new Semaphore(256);
+    private final JwtAuthenticator authentication; private final WorkflowOperations workflows; private final RuntimeService runtime;
+    private final RuntimeRepository repository; private final PrometheusMetrics metrics; private final Clock clock; private final boolean mtls;
+    private final JsonCodec json = new JsonCodec();
+
+    public KramHttpServer(InetSocketAddress address, Supplier<SSLContext> tls, boolean mtls, JwtAuthenticator authentication,
+                          WorkflowOperations workflows, RuntimeService runtime, RuntimeRepository repository, PrometheusMetrics metrics, Clock clock) throws IOException {
+        this.authentication = authentication; this.workflows = workflows; this.runtime = runtime; this.repository = repository;
+        this.metrics = metrics; this.clock = clock; this.mtls = mtls;
+        if (tls == null) {
+            if (!address.getAddress().isLoopbackAddress() || mtls) throw new IllegalArgumentException("Plain HTTP is restricted to loopback development");
+            server = HttpServer.create(address, 128);
+        } else {
+            var https = HttpsServer.create(address, 128);
+            https.setHttpsConfigurator(new HttpsConfigurator(tls.get()) {
+                @Override public SSLContext getSSLContext() { return tls.get(); }
+                @Override public void configure(HttpsParameters parameters) {
+                    var settings = getSSLContext().getDefaultSSLParameters(); settings.setProtocols(new String[]{"TLSv1.3", "TLSv1.2"});
+                    settings.setNeedClientAuth(mtls); parameters.setSSLParameters(settings);
+                }
+            });
+            server = https;
+        }
+        server.setExecutor(executor); server.createContext("/", this::handle);
+    }
+    public void start() { server.start(); }
+    public int port() { return server.getAddress().getPort(); }
+
+    private void handle(HttpExchange exchange) throws IOException {
+        boolean acquired = requests.tryAcquire();
+        try {
+            exchange.getResponseHeaders().set("X-Content-Type-Options", "nosniff");
+            exchange.getResponseHeaders().set("Cache-Control", "no-store");
+            exchange.getResponseHeaders().set("Connection", "close");
+            if (!acquired) { send(exchange, 429, Map.of("error", "Server is busy")); return; }
+            var path = Arrays.stream(exchange.getRequestURI().getRawPath().split("/")).filter(s -> !s.isEmpty())
+                    .map(s -> URLDecoder.decode(s.replace("+", "%2B"), StandardCharsets.UTF_8)).toList();
+            String method = exchange.getRequestMethod();
+            if (method.equals("GET") && path.equals(List.of("health", "live"))) { send(exchange, 200, Map.of("status", "UP")); return; }
+            if (method.equals("GET") && path.equals(List.of("health", "ready"))) { boolean healthy = repository.healthy(); send(exchange, healthy ? 200 : 503, Map.of("status", healthy ? "UP" : "DOWN")); return; }
+            var principal = authentication.authenticate(exchange.getRequestHeaders().getFirst("Authorization"));
+            if (mtls) verifyPeer(exchange, principal.actor().id());
+            if (method.equals("GET") && path.equals(List.of("metrics"))) {
+                principal.require("ops:read"); raw(exchange, 200, metrics.render(clock), "text/plain; version=0.0.4; charset=utf-8"); return;
+            }
+            if (method.equals("POST") && path.equals(List.of("workflows"))) {
+                principal.require("workflow:write"); send(exchange, 201, WorkflowSummary.from(workflows.submit(body(exchange, WorkflowDefinition.class), principal.actor()))); return;
+            }
+            if (method.equals("GET") && path.equals(List.of("workflows"))) {
+                principal.require("workflow:read"); var parameters = query(exchange.getRequestURI().getRawQuery());
+                var after = parameters.containsKey("after") ? UUID.fromString(parameters.get("after")) : null;
+                int limit = Integer.parseInt(parameters.getOrDefault("limit", "100"));
+                send(exchange, 200, repository.scanActive(after, limit).stream().map(w -> Map.of("id", w.id(), "status", w.status())).toList()); return;
+            }
+            if (path.size() == 3 && path.getFirst().equals("definitions") && path.get(2).equals("versions")) {
+                if (method.equals("GET")) { principal.require("workflow:read"); send(exchange, 200, workflows.history(path.get(1))); return; }
+                if (method.equals("POST")) {
+                    principal.require("definition:write"); var command = body(exchange, PublishRequest.class);
+                    if (!path.get(1).equals(command.definition().name())) throw new IllegalArgumentException("Definition name mismatch");
+                    send(exchange, 201, workflows.publish(command.definition(), command.migration(), principal.actor())); return;
+                }
+            }
+            if (path.getFirst().equals("workflows") && path.size() >= 2) {
+                UUID id = UUID.fromString(path.get(1));
+                if (method.equals("GET") && path.size() == 2) { principal.require("workflow:read"); send(exchange, 200, WorkflowSummary.from(workflows.get(id))); return; }
+                if (method.equals("GET") && path.size() == 3 && path.get(2).equals("audit")) {
+                    principal.require("audit:read"); var parameters = query(exchange.getRequestURI().getRawQuery());
+                    long after = Long.parseLong(parameters.getOrDefault("after", "0")); int limit = Integer.parseInt(parameters.getOrDefault("limit", "100"));
+                    if (after < 0 || limit < 1 || limit > 1000) throw new IllegalArgumentException("Invalid audit page");
+                    send(exchange, 200, workflows.get(id).auditTrail().stream().filter(e -> e.sequence() > after).limit(limit).toList()); return;
+                }
+                if (method.equals("POST") && path.size() == 3) {
+                    switch (path.get(2)) {
+                        case "cancel" -> { principal.require("workflow:write"); send(exchange, 200, WorkflowSummary.from(workflows.cancel(id, principal.actor()))); return; }
+                        case "replay" -> { principal.require("workflow:write"); send(exchange, 201, WorkflowSummary.from(workflows.replay(id, principal.actor()))); return; }
+                        case "claim" -> {
+                            principal.require("task:claim"); var command = body(exchange, ClaimRequest.class); var lease = seconds(command.leaseSeconds());
+                            var assignment = principal.actor().kind().equals("human")
+                                    ? workflows.claim(id, principal.actor(), Set.of("human"), Set.of(), lease)
+                                    : runtime.claimRegistered(id, principal.actor().id(), command.generation(), lease);
+                            if (assignment.isEmpty()) send(exchange, 204, null); else send(exchange, 200, assignment.get()); return;
+                        }
+                    }
+                }
+                if (method.equals("POST") && path.size() == 5 && path.get(2).equals("tasks")) {
+                    principal.require("task:act"); String taskId = path.get(3); var command = body(exchange, TaskCommand.class);
+                    var workflow = workflows.get(id);
+                    if (path.get(4).equals("complete") && workflow.auditTrail().stream().anyMatch(event -> event.action().equals("COMPLETED")
+                            && taskId.equals(event.taskId()) && event.actor().id().equals(principal.actor().id())
+                            && Workflow.receipt(command.token()).equals(event.details().get("receipt")))) { send(exchange, 204, null); return; }
+                    var task = workflow.tasks().get(taskId);
+                    if (task == null) throw new NoSuchElementException("Unknown task");
+                    if (task.lease() == null || !task.lease().workerId().equals(principal.actor().id())
+                            || !task.lease().token().equals(command.token())) throw new AccessDeniedException();
+                    WorkerRegistration worker = null;
+                    if (task.definition().kind().equals("human")) {
+                        if (!principal.actor().kind().equals("human")) throw new AccessDeniedException();
+                    } else worker = runtime.activeWorker(principal.actor().id(), command.generation());
+                    switch (path.get(4)) {
+                        case "start" -> workflows.start(id, taskId, command.token());
+                        case "heartbeat" -> {
+                            var duration = seconds(command.leaseSeconds());
+                            if (worker != null) {
+                                var remaining = Duration.between(clock.instant(), worker.expiresAt());
+                                if (duration.compareTo(remaining) > 0) duration = remaining;
+                            }
+                            workflows.heartbeat(id, taskId, command.token(), duration);
+                        }
+                        case "complete" -> workflows.complete(id, taskId, command.token(), command.output() == null ? Map.of() : command.output(), command.outcome() == null ? "default" : command.outcome());
+                        case "fail" -> workflows.fail(id, taskId, command.token(), command.error());
+                        default -> throw new NoSuchElementException("Unknown task operation");
+                    }
+                    send(exchange, 204, null); return;
+                }
+            }
+            if (method.equals("GET") && path.equals(List.of("workers"))) { principal.require("ops:read"); send(exchange, 200, repository.workers(clock.instant())); return; }
+            if (method.equals("POST") && path.equals(List.of("workers", "register"))) {
+                principal.require("worker:register"); var command = body(exchange, WorkerRequest.class);
+                if (principal.actor().kind().equals("human") || command.kinds().contains("human")) throw new AccessDeniedException();
+                send(exchange, 201, runtime.register(principal.actor().id(), command.kinds(), command.types(), seconds(command.lifetimeSeconds()))); return;
+            }
+            if (method.equals("POST") && path.equals(List.of("workers", "heartbeat"))) {
+                principal.require("worker:register"); var command = body(exchange, WorkerRequest.class);
+                send(exchange, 200, runtime.heartbeatWorker(principal.actor().id(), command.generation(), seconds(command.lifetimeSeconds()))); return;
+            }
+            if (method.equals("POST") && path.equals(List.of("schedules"))) {
+                principal.require("schedule:write"); var command = body(exchange, ScheduleRequest.class);
+                send(exchange, 201, runtime.schedule(command.definitionName(), command.cron(), command.zone(), command.at(), principal.actor())); return;
+            }
+            if (path.size() == 2 && path.getFirst().equals("schedules")) {
+                if (method.equals("GET")) { principal.require("workflow:read"); send(exchange, 200, repository.schedule(UUID.fromString(path.get(1))).orElseThrow()); return; }
+                if (method.equals("DELETE")) {
+                    principal.require("schedule:write"); var command = body(exchange, VersionRequest.class);
+                    send(exchange, 200, runtime.disableSchedule(UUID.fromString(path.get(1)), command.version())); return;
+                }
+            }
+            send(exchange, 404, Map.of("error", "Unknown endpoint"));
+        } catch (AuthenticationException failure) { exchange.getResponseHeaders().set("WWW-Authenticate", "Bearer"); send(exchange, 401, Map.of("error", "Authentication failed")); }
+        catch (AccessDeniedException failure) { send(exchange, 403, Map.of("error", "Access denied")); }
+        catch (NoSuchElementException failure) { send(exchange, 404, Map.of("error", "Resource not found")); }
+        catch (IllegalArgumentException | NullPointerException failure) { send(exchange, 400, Map.of("error", "Invalid request")); }
+        catch (ConcurrentModificationException | IllegalStateException failure) { send(exchange, 409, Map.of("error", "State changed or operation is not valid")); }
+        catch (PersistenceException failure) { send(exchange, 503, Map.of("error", "Database unavailable")); }
+        catch (RuntimeException failure) {
+            System.getLogger(getClass().getName()).log(System.Logger.Level.ERROR, "HTTP request failed", failure); send(exchange, 500, Map.of("error", "Internal error"));
+        } finally { if (acquired) requests.release(); exchange.close(); }
+    }
+    private <T> T body(HttpExchange exchange, Class<T> type) throws IOException {
+        var contentType = exchange.getRequestHeaders().getFirst("Content-Type");
+        if (contentType == null || !contentType.toLowerCase(Locale.ROOT).startsWith("application/json")) throw new IllegalArgumentException("JSON body required");
+        var bytes = exchange.getRequestBody().readNBytes(1024 * 1024 + 1);
+        if (bytes.length > 1024 * 1024) throw new IllegalArgumentException("Request body exceeds 1 MiB");
+        return Objects.requireNonNull(json.read(new String(bytes, StandardCharsets.UTF_8), type));
+    }
+    private static Duration seconds(long value) { if (value < 1 || value > 604800) throw new IllegalArgumentException("Duration must be 1..604800 seconds"); return Duration.ofSeconds(value); }
+    private static Map<String, String> query(String query) {
+        var parameters = new HashMap<String, String>(); if (query == null) return parameters;
+        for (var pair : query.split("&")) { var parts = pair.split("=", 2); parameters.put(parts[0], parts.length > 1 ? parts[1] : ""); } return parameters;
+    }
+    private static void verifyPeer(HttpExchange exchange, String subject) {
+        try {
+            var certificate = (X509Certificate) ((HttpsExchange) exchange).getSSLSession().getPeerCertificates()[0];
+            certificate.checkValidity(); var names = certificate.getSubjectAlternativeNames();
+            if (names == null || names.stream().noneMatch(name -> (name.getFirst().equals(2) || name.getFirst().equals(6)) && subject.equals(name.get(1)))) throw new AuthenticationException("mTLS identity does not match JWT subject");
+        } catch (Exception failure) { throw new AuthenticationException("Client certificate required", failure); }
+    }
+    private void send(HttpExchange exchange, int status, Object body) throws IOException { raw(exchange, status, body == null ? "" : json.write(body), "application/json; charset=utf-8"); }
+    private static void raw(HttpExchange exchange, int status, String body, String contentType) throws IOException {
+        var bytes = body.getBytes(StandardCharsets.UTF_8); exchange.getResponseHeaders().set("Content-Type", contentType);
+        exchange.sendResponseHeaders(status, status == 204 ? -1 : bytes.length);
+        if (status != 204) exchange.getResponseBody().write(bytes);
+    }
+    @Override public void close() { server.stop(2); executor.close(); }
+}

@@ -1,0 +1,255 @@
+package io.kram.persistence.postgres;
+
+import io.kram.engine.domain.*;
+import io.kram.engine.port.out.RuntimeRepository;
+import io.kram.persistence.json.JsonCodec;
+import javax.sql.DataSource;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.sql.*;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.*;
+
+/** JDBC is confined to this adapter. State, audit, outbox and migrations commit together. */
+public final class PostgresWorkflowRepository implements RuntimeRepository {
+    private final DataSource source;
+    private final JsonCodec json = new JsonCodec();
+    @FunctionalInterface private interface SqlWork<T> { T run(Connection connection) throws SQLException; }
+
+    public PostgresWorkflowRepository(DataSource source) { this.source = Objects.requireNonNull(source); }
+
+    /** Versioned, checksum-verified schema installation; serialized across server startups. */
+    public void migrateSchema() {
+        final String migration;
+        try (var input = getClass().getResourceAsStream("/db/V1__runtime.sql")) {
+            if (input == null) throw new IllegalStateException("Missing schema migration");
+            migration = new String(input.readAllBytes(), StandardCharsets.UTF_8).replace("\r\n", "\n");
+        } catch (java.io.IOException failure) { throw new PersistenceException("Cannot read migration", failure); }
+        tx(c -> {
+            execute(c, "SELECT pg_advisory_xact_lock(12001,1)");
+            execute(c, "CREATE TABLE IF NOT EXISTS kram_schema_versions(version integer PRIMARY KEY, checksum text NOT NULL)");
+            var existing = scalar(c, "SELECT checksum FROM kram_schema_versions WHERE version=1");
+            if (existing.isPresent()) {
+                if (!existing.get().equals(hash(migration))) throw new IllegalStateException("Schema migration checksum mismatch");
+                return null;
+            }
+            for (var statement : migration.split(";")) if (!statement.isBlank()) execute(c, statement);
+            execute(c, "INSERT INTO kram_schema_versions VALUES(1,?)", hash(migration));
+            return null;
+        });
+    }
+
+    private <T> T tx(SqlWork<T> work) {
+        try (var connection = source.getConnection()) {
+            connection.setAutoCommit(false);
+            try {
+                var result = work.run(connection);
+                connection.commit();
+                return result;
+            } catch (SQLException | RuntimeException failure) {
+                try { connection.rollback(); } catch (SQLException rollback) { failure.addSuppressed(rollback); }
+                throw failure;
+            }
+        } catch (SQLException failure) { throw new PersistenceException("PostgreSQL operation failed", failure); }
+    }
+    private static void parameters(PreparedStatement statement, Object... args) throws SQLException {
+        for (int i = 0; i < args.length; i++) {
+            if (args[i] instanceof Instant instant) statement.setTimestamp(i + 1, Timestamp.from(instant));
+            else statement.setObject(i + 1, args[i]);
+        }
+    }
+    private static int execute(Connection c, String sql, Object... args) throws SQLException {
+        try (var statement = c.prepareStatement(sql)) { parameters(statement, args); statement.execute(); return statement.getUpdateCount(); }
+    }
+    private static Optional<String> scalar(Connection c, String sql, Object... args) throws SQLException {
+        try (var statement = c.prepareStatement(sql)) {
+            parameters(statement, args);
+            try (var result = statement.executeQuery()) { return result.next() ? Optional.ofNullable(result.getString(1)) : Optional.empty(); }
+        }
+    }
+    private <T> List<T> query(Connection c, Class<T> type, String sql, Object... args) throws SQLException {
+        try (var statement = c.prepareStatement(sql)) {
+            parameters(statement, args);
+            try (var result = statement.executeQuery()) {
+                var items = new ArrayList<T>();
+                while (result.next()) items.add(json.read(result.getString(1), type));
+                return List.copyOf(items);
+            }
+        }
+    }
+    private static void familyLock(Connection c, String name) throws SQLException {
+        execute(c, "SELECT pg_advisory_xact_lock(hashtextextended(?,0))", name);
+    }
+    private Optional<WorkflowDefinition> definition(Connection c, String name) throws SQLException {
+        return scalar(c, "SELECT data::text FROM kram_definitions WHERE name=?", name).map(s -> json.read(s, WorkflowDefinition.class));
+    }
+    @Override public Optional<WorkflowDefinition> definition(String name) { return tx(c -> definition(c, name)); }
+    @Override public List<DefinitionRevision> history(String name) {
+        return tx(c -> query(c, DefinitionRevision.class, "SELECT data::text FROM kram_definition_revisions WHERE name=? ORDER BY revision", name));
+    }
+    @Override public Optional<Workflow> find(UUID id) {
+        return tx(c -> scalar(c, "SELECT data::text FROM kram_workflows WHERE id=?", id).map(s -> json.read(s, Workflow.class)));
+    }
+
+    @Override public boolean insert(Workflow workflow) { return tx(c -> insert(c, workflow)); }
+    private boolean insert(Connection c, Workflow workflow) throws SQLException {
+        familyLock(c, workflow.definition().name());
+        if (scalar(c, "SELECT id::text FROM kram_workflows WHERE id=?", workflow.id()).isPresent()) return false;
+        var existing = definition(c, workflow.definition().name());
+        if (existing.isEmpty()) {
+            if (workflow.definition().revision() != 1) throw new IllegalArgumentException("First definition must be revision 1");
+            execute(c, "INSERT INTO kram_definitions VALUES(?,?,?::jsonb)", workflow.definition().name(), 1, json.write(workflow.definition()));
+            var revision = new DefinitionRevision(workflow.definition(), null, workflow.auditTrail().getFirst().actor(), workflow.createdAt());
+            execute(c, "INSERT INTO kram_definition_revisions VALUES(?,?,?::jsonb)", workflow.definition().name(), 1, json.write(revision));
+        } else if (!existing.get().equals(workflow.definition())) throw new IllegalArgumentException("Submission requires the current definition; publish changes with a migration");
+        execute(c, "INSERT INTO kram_workflows VALUES(?,?,?,?,?,?::jsonb)", workflow.id(), workflow.definition().name(),
+                workflow.definition().revision(), workflow.version(), workflow.status().name(), json.write(workflow));
+        append(c, null, workflow);
+        return true;
+    }
+
+    @Override public boolean compareAndSet(long expected, Workflow next) { return compareAndSet(expected, next, ExecutionLimits.UNLIMITED); }
+    @Override public boolean compareAndSet(long expected, Workflow next, ExecutionLimits limits) {
+        if (next.version() <= expected) throw new IllegalArgumentException("Version must increase");
+        return tx(c -> {
+            // All capacity-increasing claims share this lock across definitions and server processes.
+            if (!limits.equals(ExecutionLimits.UNLIMITED)) execute(c, "SELECT pg_advisory_xact_lock(12001,2)");
+            familyLock(c, next.definition().name());
+            var stored = scalar(c, "SELECT data::text FROM kram_workflows WHERE id=? FOR UPDATE", next.id());
+            if (stored.isEmpty()) return false;
+            var current = json.read(stored.get(), Workflow.class);
+            if (current.version() != expected) return false;
+            if (!current.definition().equals(next.definition())) throw new IllegalArgumentException("Definition changes require atomic publication");
+            if (!limits.equals(ExecutionLimits.UNLIMITED)
+                    && !limits.permits(query(c, Workflow.class, "SELECT data::text FROM kram_workflows WHERE status IN ('RUNNING','COMPENSATING')"), next)) {
+                throw new CapacityExceededException();
+            }
+            replace(c, current, next);
+            return true;
+        });
+    }
+    private void replace(Connection c, Workflow current, Workflow next) throws SQLException {
+        if (next.auditTrail().size() < current.auditTrail().size()
+                || !next.auditTrail().subList(0, current.auditTrail().size()).equals(current.auditTrail())) throw new IllegalArgumentException("Audit history is append-only");
+        execute(c, "UPDATE kram_workflows SET revision=?,version=?,status=?,data=?::jsonb WHERE id=?", next.definition().revision(), next.version(), next.status().name(), json.write(next), next.id());
+        append(c, current, next);
+    }
+
+    @Override public boolean publish(WorkflowDefinition previous, WorkflowDefinition next, MigrationPlan plan, Actor actor, Instant now) {
+        return tx(c -> {
+            familyLock(c, previous.name());
+            if (definition(c, previous.name()).filter(previous::equals).isEmpty()) return false;
+            plan.validate(previous, next);
+            var originals = query(c, Workflow.class, "SELECT data::text FROM kram_workflows WHERE name=? ORDER BY id FOR UPDATE", previous.name());
+            var migrated = originals.stream().map(w -> w.migrate(next, plan, actor, now)).toList();
+            for (int i = 0; i < originals.size(); i++) replace(c, originals.get(i), migrated.get(i));
+            execute(c, "UPDATE kram_definitions SET revision=?,data=?::jsonb WHERE name=?", next.revision(), json.write(next), next.name());
+            execute(c, "INSERT INTO kram_definition_revisions VALUES(?,?,?::jsonb)", next.name(), next.revision(), json.write(new DefinitionRevision(next, plan, actor, now)));
+            return true;
+        });
+    }
+
+    private void append(Connection c, Workflow previous, Workflow next) throws SQLException {
+        var lastHash = scalar(c, "SELECT event_hash FROM kram_workflow_events WHERE workflow_id=? ORDER BY sequence DESC LIMIT 1", next.id()).orElse("");
+        int start = previous == null ? 0 : previous.auditTrail().size();
+        for (var event : next.auditTrail().subList(start, next.auditTrail().size())) {
+            var encoded = json.write(event);
+            var digest = hash(lastHash + encoded);
+            execute(c, "INSERT INTO kram_workflow_events VALUES(?,?,?,?,?,?::jsonb,?,?,?)", next.id(), event.sequence(), event.at(), event.action(), event.actor().id(), encoded, encoded, lastHash, digest);
+            lastHash = digest;
+        }
+        var id = UUID.nameUUIDFromBytes((next.id() + "/" + next.version()).getBytes(StandardCharsets.UTF_8));
+        var at = next.auditTrail().getLast().at();
+        var event = new DispatchEvent(id, next.id(), next.version(), at);
+        execute(c, "INSERT INTO kram_outbox(id,workflow_id,data,available_at) VALUES(?,?,?::jsonb,?) ON CONFLICT DO NOTHING", id, next.id(), json.write(event), at);
+    }
+    public boolean verifyAudit(UUID id) {
+        return tx(c -> {
+            var snapshot = scalar(c, "SELECT data::text FROM kram_workflows WHERE id=? FOR SHARE", id).map(value -> json.read(value, Workflow.class));
+            if (snapshot.isEmpty()) return false;
+            try (var statement = c.prepareStatement("SELECT canonical_data,previous_hash,event_hash,sequence,data::text FROM kram_workflow_events WHERE workflow_id=? ORDER BY sequence")) {
+                parameters(statement, id);
+                try (var events = statement.executeQuery()) {
+                    String previous = ""; long sequence = 0;
+                    while (events.next()) {
+                        if (events.getLong(4) != ++sequence || sequence > snapshot.get().auditTrail().size() || !previous.equals(events.getString(2))
+                                || !hash(previous + events.getString(1)).equals(events.getString(3))
+                                || !json.read(events.getString(1), AuditEvent.class).equals(json.read(events.getString(5), AuditEvent.class))
+                                || !json.read(events.getString(1), AuditEvent.class).equals(snapshot.get().auditTrail().get((int) sequence - 1))) return false;
+                        previous = events.getString(3);
+                    }
+                    return sequence == snapshot.get().auditTrail().size();
+                }
+            }
+        });
+    }
+    private static String hash(String value) {
+        try { return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(value.getBytes(StandardCharsets.UTF_8))); }
+        catch (java.security.NoSuchAlgorithmException impossible) { throw new IllegalStateException(impossible); }
+    }
+
+    @Override public List<Workflow> scanActive(UUID after, int limit) {
+        if (limit < 1 || limit > 1000) throw new IllegalArgumentException("Limit must be 1..1000");
+        return tx(c -> query(c, Workflow.class, "SELECT data::text FROM kram_workflows WHERE status IN ('CREATED','RUNNING','COMPENSATING') AND (?::uuid IS NULL OR id>?::uuid) ORDER BY id LIMIT ?", after, after, limit));
+    }
+
+    @Override public List<OutboxDelivery> leaseOutbox(int limit, Duration duration, Instant now) {
+        if (limit < 1 || limit > 1000 || duration.isNegative() || duration.isZero()) throw new IllegalArgumentException("Invalid outbox lease");
+        return tx(c -> {
+            var leased = new ArrayList<OutboxDelivery>();
+            try (var statement = c.prepareStatement("SELECT id,data::text,attempts FROM kram_outbox WHERE available_at<=? AND (token IS NULL OR expires_at<=?) ORDER BY available_at,id LIMIT ? FOR UPDATE SKIP LOCKED")) {
+                parameters(statement, now, now, limit);
+                try (var result = statement.executeQuery()) {
+                    while (result.next()) {
+                        var id = result.getObject(1, UUID.class); var token = UUID.randomUUID();
+                        execute(c, "UPDATE kram_outbox SET token=?,expires_at=?,attempts=attempts+1 WHERE id=?", token, now.plus(duration), id);
+                        leased.add(new OutboxDelivery(json.read(result.getString(2), DispatchEvent.class), token, now.plus(duration), result.getInt(3) + 1));
+                    }
+                }
+            }
+            return List.copyOf(leased);
+        });
+    }
+    @Override public OutboxStats outboxStats() {
+        return tx(c -> {
+            try (var statement = c.prepareStatement("SELECT count(*), min((data->>'at')::timestamptz) FROM kram_outbox"); var result = statement.executeQuery()) {
+                result.next(); var oldest = result.getTimestamp(2); return new OutboxStats(result.getLong(1), oldest == null ? null : oldest.toInstant());
+            }
+        });
+    }
+    @Override public boolean acknowledgeOutbox(UUID id, UUID token, Instant now) {
+        return tx(c -> execute(c, "DELETE FROM kram_outbox WHERE id=? AND token=? AND expires_at>?", id, token, now) == 1);
+    }
+    @Override public boolean retryOutbox(UUID id, UUID token, Instant nextAt, String error, Instant now) {
+        return tx(c -> execute(c, "UPDATE kram_outbox SET token=NULL,expires_at=NULL,available_at=?,last_error=? WHERE id=? AND token=? AND expires_at>?", nextAt, error, id, token, now) == 1);
+    }
+    @Override public boolean saveWorker(WorkerRegistration worker, long expectedGeneration) {
+        return tx(c -> expectedGeneration == 0
+                ? execute(c, "INSERT INTO kram_workers VALUES(?,?,?,?::jsonb) ON CONFLICT DO NOTHING", worker.id(), worker.generation(), worker.expiresAt(), json.write(worker)) == 1
+                : execute(c, "UPDATE kram_workers SET generation=?,expires_at=?,data=?::jsonb WHERE id=? AND generation=?", worker.generation(), worker.expiresAt(), json.write(worker), worker.id(), expectedGeneration) == 1);
+    }
+    @Override public Optional<WorkerRegistration> worker(String id) { return tx(c -> scalar(c, "SELECT data::text FROM kram_workers WHERE id=?", id).map(s -> json.read(s, WorkerRegistration.class))); }
+    @Override public List<WorkerRegistration> workers(Instant now) { return tx(c -> query(c, WorkerRegistration.class, "SELECT data::text FROM kram_workers WHERE expires_at>? ORDER BY id", now)); }
+    @Override public boolean saveSchedule(WorkflowSchedule schedule, long expected) {
+        if (schedule.version() != expected + 1) throw new IllegalArgumentException("Schedule version must increment");
+        return tx(c -> expected == -1
+                ? execute(c, "INSERT INTO kram_schedules VALUES(?,?,?,?,?::jsonb) ON CONFLICT DO NOTHING", schedule.id(), schedule.version(), schedule.enabled(), schedule.nextAt(), json.write(schedule)) == 1
+                : execute(c, "UPDATE kram_schedules SET version=?,enabled=?,next_at=?,data=?::jsonb WHERE id=? AND version=?", schedule.version(), schedule.enabled(), schedule.nextAt(), json.write(schedule), schedule.id(), expected) == 1);
+    }
+    @Override public Optional<WorkflowSchedule> schedule(UUID id) { return tx(c -> scalar(c, "SELECT data::text FROM kram_schedules WHERE id=?", id).map(s -> json.read(s, WorkflowSchedule.class))); }
+    @Override public List<WorkflowSchedule> dueSchedules(Instant now, int limit) {
+        return tx(c -> query(c, WorkflowSchedule.class, "SELECT data::text FROM kram_schedules WHERE enabled AND next_at<=? ORDER BY next_at,id LIMIT ?", now, limit));
+    }
+    @Override public boolean fireSchedule(WorkflowSchedule expected, WorkflowSchedule next, Workflow instance) {
+        return tx(c -> {
+            familyLock(c, expected.definitionName());
+            var stored = scalar(c, "SELECT data::text FROM kram_schedules WHERE id=? FOR UPDATE", expected.id());
+            if (stored.isEmpty() || !json.read(stored.get(), WorkflowSchedule.class).equals(expected)) return false;
+            if (!insert(c, instance)) return false;
+            execute(c, "UPDATE kram_schedules SET version=?,enabled=?,next_at=?,data=?::jsonb WHERE id=?", next.version(), next.enabled(), next.nextAt(), json.write(next), next.id());
+            return true;
+        });
+    }
+    @Override public boolean healthy() { try { return tx(c -> scalar(c, "SELECT 'ok'").isPresent()); } catch (RuntimeException failure) { return false; } }
+}
