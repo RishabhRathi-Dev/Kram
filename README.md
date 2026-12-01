@@ -1,7 +1,9 @@
 # Kram
 
-Kram is a Java 25 workflow and job orchestration engine with PostgreSQL durability,
+Kram is a workflow and job orchestration engine with PostgreSQL durability,
 graph execution, human and machine tasks, and replaceable infrastructure adapters.
+The engine is implemented in Java 25; applications and workers in other languages
+integrate through HTTPS/JSON APIs and broker events.
 
 The engine decides what runs, when it runs, and whether it succeeded. JDBC, HTTP,
 TLS/JWT, cron parsing, and broker clients live outside the engine.
@@ -86,6 +88,27 @@ The two machine branches run concurrently; a human claims the review node and
 selects `again` or `approve`. [API and runtime instructions](docs/runtime.md)
 describe human claims, worker identities, scheduling, security, rotation, metrics,
 database recovery, native launch, and Kubernetes setup.
+
+## Python application and event examples
+
+The [Python order-processing example](examples/python/README.md) demonstrates an
+application submitting an `order.placed` business event through the API, a Python
+worker validating and pricing the order and writing a receipt, and a consumer
+observing audit events. The application and worker use Python's standard library;
+an optional Kafka consumer reacts to Kram's `workflow.changed` notifications.
+
+```powershell
+# With the API running and development credentials provisioned:
+python examples/python/provision-worker.py
+$order = python examples/python/submit.py | ConvertFrom-Json
+python examples/python/worker.py --workflow $order.id
+python examples/python/events.py --workflow $order.id
+```
+
+The Python worker has its own identity and handler types, so it can run alongside
+the included Java worker. Broker notifications prompt consumers to read state or
+claim work through the API; the engine still owns task execution and durability.
+The example guide includes live observation, Kafka setup, and delivery semantics.
 
 ## Architecture
 

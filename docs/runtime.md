@@ -82,9 +82,13 @@ uses 30-second task leases with automatic heartbeats. Re-registering the same ID
 advances its generation and fences the old process. Each concurrent worker needs
 its own identity/token; do not share an ID among replicas.
 
-The built-in handlers are `echo` and deliberate demonstration `fail`. Add real
-handlers by implementing `TaskHandlerProvider` and registering it with Java
-ServiceLoader in a worker plugin JAR. Put that JAR on the worker classpath.
+The built-in Java handlers are `echo` and deliberate demonstration `fail`. Extend
+that worker by implementing `TaskHandlerProvider` and registering it with Java
+ServiceLoader in a worker plugin JAR on its classpath. Workers in other languages
+can use the HTTP registration, claim, start, heartbeat, and completion endpoints
+directly. The [Python order example](../examples/python/README.md) provides a
+working application, worker, and audit/Kafka event consumer without Java client
+libraries.
 Task `kind` selects an adapter; handler `type` selects code within that adapter.
 The provided worker handles machine tasks and advertises only installed types.
 Other adapters can register their own kinds through the same engine boundaries.

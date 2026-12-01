@@ -1,0 +1,2 @@
+# Optional: the HTTP client, worker, and audit polling use only Python's stdlib.
+confluent-kafka==2.16.1

@@ -1,0 +1,212 @@
+# Python applications, workers, and events
+
+Kram's engine runs on Java; applications and task handlers can run in another
+language. This example processes an order using Python's standard library and
+the same HTTPS/JSON API used by Kram's Java worker. An optional Kafka consumer
+shows how an application can react to Kram's broker events.
+
+```text
+order.placed JSON event
+        |
+    submit.py -------- POST /workflows --------> Kram + PostgreSQL
+                                                    |
+    worker.py <------ claim / start / complete ------+
+        |                                           |
+validate order -> calculate total -> write receipt   |
+                                                    |
+    events.py <------ workflow audit over HTTPS -----+
+        ^                                           |
+        +------- optional Kafka workflow.changed ---+
+```
+
+The supplied order contains two books at USD 19.90 and one mug at USD 10.00.
+Python validates it, calculates **USD 49.80** with `Decimal`, and writes a local
+JSON receipt. No payment is charged and no email is sent.
+
+## Files
+
+| File | Role |
+| --- | --- |
+| [order-placed.json](order-placed.json) | Sample business event from a checkout application |
+| [submit.py](submit.py) | Maps the business event to a workflow and submits it over HTTP |
+| [worker.py](worker.py) | Registers Python handlers and executes leased tasks through the API |
+| [events.py](events.py) | Reads audit events, optionally reacting to Kafka notifications |
+| [client.py](client.py) | Shared HTTPS, bearer-token, and JSON request code |
+| [provision-worker.py](provision-worker.py) | Creates a separate development worker identity |
+
+## Start the API
+
+Run these commands from the repository root. Setup needs JDK 25, Maven 3.9+,
+Python 3.10+, and Docker Compose. Once Kram and credentials are available, the
+Python application scripts need only Python; they do not load Java libraries.
+
+```powershell
+mvn -pl kram-server -am -DskipTests package
+python scripts/provision-dev.py
+python examples/python/provision-worker.py --runtime .runtime
+docker compose up --build -d
+```
+
+If `.runtime` is already provisioned, skip `scripts/provision-dev.py`; it refuses
+to overwrite credentials. On Linux, run `export KRAM_SECRETS_GID=$(id -g)` before
+the Compose command. Wait for the `server` service to become healthy in
+`docker compose ps`.
+
+The Python worker gets its own `python-worker` JWT subject. Keep the Compose Java
+worker running: the two workers advertise different handler types. Do not reuse
+`.runtime/secrets/worker-token` for Python while the Java worker is running;
+registering the same identity again fences the earlier process.
+
+## Run the order
+
+In terminal 1, submit the event and copy the printed workflow ID.
+
+PowerShell:
+
+```powershell
+$submission = python examples/python/submit.py --event examples/python/order-placed.json | ConvertFrom-Json
+$workflow = $submission.id
+$workflow
+```
+
+POSIX shell:
+
+```sh
+workflow=$(python examples/python/submit.py --event examples/python/order-placed.json | python -c 'import json,sys; print(json.load(sys.stdin)["id"])')
+printf '%s\n' "$workflow"
+```
+
+In terminal 2, start the observer. Replace `WORKFLOW_UUID` with the ID from
+terminal 1; shell variables are not shared between terminals.
+
+```sh
+python examples/python/events.py --workflow WORKFLOW_UUID
+```
+
+In terminal 3, run the Python worker for that workflow:
+
+```sh
+python examples/python/worker.py --workflow WORKFLOW_UUID
+```
+
+The worker processes `validate/order`, `price/order`, and `receipt/order` in
+dependency order. Both processes exit when the workflow reaches a terminal
+state. The observer prints JSON audit events, including claims, starts, and
+completions attributed to `python-worker`. The resulting receipt is under
+`.runtime/python-example/receipts/`; its filename is derived from the task's
+idempotency key. The workflow should finish as `COMPLETED`.
+
+To keep a worker available for new orders, omit `--workflow`. It scans all active
+workflows with pagination and claims only its registered Python handler types.
+Use a separate worker identity for each concurrently running worker process.
+
+## React to Kafka events
+
+The default example works with `KRAM_BROKER=none` and polls audit events over
+HTTP. To see actual broker notifications, enable Kafka and its host listener:
+
+```sh
+python -m pip install -r examples/python/requirements-kafka.txt
+docker compose -f compose.yaml -f compose.kafka.yaml -f examples/python/compose.kafka-host.yaml up --build -d
+```
+
+The additional overlay exposes Kafka on `127.0.0.1:19092` for host Python clients
+while keeping `kafka:9092` for the containers. Its plaintext listener is for local
+development. Submit a fresh order, then start the observer before its worker:
+
+```sh
+python examples/python/events.py --workflow WORKFLOW_UUID --bootstrap localhost:19092 --group python-order-events
+```
+
+Wait for the observer to print `Kafka observer ready`, then run the same
+`worker.py --workflow WORKFLOW_UUID` command in another terminal.
+The worker continues to claim through HTTP; the observer receives
+`workflow.changed` messages from `kram-workflows`, decodes Kram's versioned binary
+envelope, and fetches the workflow's audit events through HTTP. Notifications are
+wakeups containing a workflow ID and version, rather than task assignments or
+the full audit history. Publishing an arbitrary `order.placed` message to this
+topic does not submit a workflow: `submit.py` demonstrates the application-side
+adapter that performs that HTTP submission.
+
+Kafka offsets are committed only after processing succeeds. The observer also
+polls HTTP periodically so broker loss cannot hide a workflow's progress. Use a
+different `--group` for each independent observer that should receive every
+notification; observers sharing a consumer group divide messages between them.
+`--kafka-config path/to/config.json` accepts additional Kafka client settings for
+an existing authenticated broker; see the
+[Confluent Python client documentation](https://docs.confluent.io/platform/current/clients/confluent-kafka-python/html/index.html).
+If HTTP recovery observes completion before any matching Kafka notification,
+the observer explicitly reports that it finished through polling. Submit a new
+order and wait for Kafka readiness before starting its worker to see the broker
+path.
+
+## API and delivery details
+
+The worker registers `kind: machine` with types `python.validate-order`,
+`python.price-order`, and `python.write-receipt`. It follows
+`register -> claim -> start -> complete/fail`, including the registration
+generation and lease token in task commands. Task IDs are encoded as single URL
+segments, so the `/` in these example IDs is preserved. Task input and output
+values use Kram's string-to-string maps; the order's item list is JSON inside a
+string value.
+
+Kram provides at-least-once execution and delivery. The example uses
+`workflowId/executionKey` to identify a logical execution across retries and
+deduplicate receipt creation in its local state directory. That protection
+depends on retaining the same directory. A real payment, email, or inventory
+service needs an equivalent durable idempotency contract of its own.
+
+Workflow submission is not idempotent: running `submit.py` again creates another
+instance, even for the same event ID. A lost submission response must be
+reconciled before retrying. A production event adapter should keep a durable
+inbox and an event-to-workflow mapping; this small example reads one JSON event
+from a file. Each submission also gets a unique `python-order-<uuid>` definition
+name because this API stores task inputs in the definition, without a separate
+instance-input parameter.
+
+Audit polling uses the last processed sequence as its cursor. It is HTTP polling,
+not a WebSocket or server-sent event stream. Restarting the observer replays
+history; applications that perform side effects when handling audit events
+should persist their cursor and deduplicate by `(workflowId, sequence)`.
+
+## Connection options
+
+All three application scripts accept these options:
+
+| Option | Default / use |
+| --- | --- |
+| `--url` | `https://localhost:8443` |
+| `--ca-file` | `.runtime/certs/ca.crt`; validates the server certificate |
+| `--token-file` | `.runtime/secrets/admin-token` for submission/observation; `.runtime/secrets/python-worker-token` for work |
+| `--cert-file`, `--key-file` | Optional PEM client identity when the server requires mTLS |
+
+Token files are reread for each request. Development tokens expire after one day.
+Renew the Python token with
+`python examples/python/provision-worker.py --runtime .runtime --force`.
+For the operator token, use the identity tooling described in the
+[runtime guide](../../docs/runtime.md#security-provisioning-rotation-and-revocation).
+The default Compose server does not require a client certificate. With mTLS,
+the client certificate SAN must match the JWT subject; the provisioning helper
+creates a JWT, not a Python client certificate. Keep certificate verification
+enabled and supply a trusted CA for your deployment.
+
+The observer accepts `--timeout` to bound its run. The worker's `--timeout`
+applies only when `--workflow` is supplied; without it, the worker keeps polling
+until stopped. Its `--state-dir` selects where receipt state is retained. Use
+`--help` on each script for all options.
+
+## Verify the example
+
+From the repository root:
+
+```sh
+python -m unittest discover -s examples/python/tests -v
+mvn -pl kram-server -am -Dit.test=PythonExamplesIT -Dsurefire.failIfNoSpecifiedTests=false -Dfailsafe.failIfNoSpecifiedTests=false verify
+```
+
+The integration test starts the real Java HTTP adapter and launches the Python
+programs as separate processes, exercising their JSON and worker contracts.
+The ordinary runtime suite separately covers PostgreSQL and HTTPS/mTLS.
+
+See the [HTTP API](../../docs/runtime.md#http-api) for other language clients,
+human tasks, cancellation, replay, and scheduling.

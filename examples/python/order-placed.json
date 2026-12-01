@@ -1,0 +1,13 @@
+{
+  "id": "evt-order-1001",
+  "type": "order.placed",
+  "data": {
+    "orderId": "order-1001",
+    "customerEmail": "buyer@example.com",
+    "currency": "USD",
+    "items": [
+      {"sku": "BOOK", "quantity": 2, "unitPrice": "19.90"},
+      {"sku": "MUG", "quantity": 1, "unitPrice": "10.00"}
+    ]
+  }
+}
