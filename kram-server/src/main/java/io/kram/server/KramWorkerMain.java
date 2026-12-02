@@ -1,7 +1,7 @@
 package io.kram.server;
 
 import io.kram.engine.domain.DispatchEvent;
-import io.kram.persistence.json.JsonCodec;
+import io.kram.server.json.JsonCodec;
 import io.kram.server.configuration.Environment;
 import io.kram.worker.execution.LocalWorker;
 import io.kram.worker.handler.*;

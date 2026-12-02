@@ -76,22 +76,76 @@ public final class InMemoryWorkflowRepository implements RuntimeRepository {
     }
 
     @Override
-    public synchronized boolean publish(WorkflowDefinition previous, WorkflowDefinition next, MigrationPlan mapping, Actor actor, Instant now) {
-        if (definition(previous.name()).filter(previous::equals).isEmpty()) return false;
-        mapping.validate(previous, next);
-        var replacements = new HashMap<UUID, Workflow>();
-        for (var workflow : workflows.values()) {
-            if (workflow.definition().name().equals(previous.name())) {
-                replacements.put(workflow.id(), workflow.migrate(next, mapping, actor, now));
-            }
+    public synchronized MigrationPreview preview(WorkflowDefinition previous, WorkflowDefinition next, MigrationPlan mapping, Actor actor, Instant now) {
+        return preview(previous, next, mapping, PublicationMode.MIGRATE_ALL, actor, now);
+    }
+
+    @Override
+    public synchronized MigrationPreview preview(WorkflowDefinition previous, WorkflowDefinition next, MigrationPlan mapping, PublicationMode mode, Actor actor, Instant now) {
+        java.util.Objects.requireNonNull(mode);
+        if (definition(previous.name()).filter(previous::equals).isEmpty()) {
+            throw new java.util.ConcurrentModificationException("Definition changed; refresh and retry preview");
         }
+        var instances = mode == PublicationMode.KEEP_EXISTING ? List.<Workflow>of() : workflows.values().stream().filter(workflow -> workflow.definition().name().equals(previous.name()))
+                .sorted(java.util.Comparator.comparing(workflow -> workflow.id().toString())).toList();
+        return MigrationPreview.evaluatePublication(previous, next, mapping, actor, now, instances, history(previous.name()));
+    }
+
+    @Override
+    public synchronized boolean publish(WorkflowDefinition previous, WorkflowDefinition next, MigrationPlan mapping, Actor actor, Instant now) {
+        return publish(previous, next, mapping, PublicationMode.MIGRATE_ALL, actor, now);
+    }
+
+    @Override
+    public synchronized boolean publish(WorkflowDefinition previous, WorkflowDefinition next, MigrationPlan mapping, PublicationMode mode, Actor actor, Instant now) {
+        java.util.Objects.requireNonNull(mode);
+        if (definition(previous.name()).filter(previous::equals).isEmpty()) return false;
+        if (next.revision() != previous.revision() + 1) throw new IllegalArgumentException("Publication must create the next revision");
+        mapping.validate(previous, next);
         var revisions = new ArrayList<>(history(previous.name()));
         revisions.add(new DefinitionRevision(next, mapping, actor, now));
+        var replacements = new HashMap<UUID, Workflow>();
+        if (mode == PublicationMode.MIGRATE_ALL) {
+            for (var workflow : workflows.values()) {
+                if (workflow.definition().name().equals(previous.name())) {
+                    replacements.put(workflow.id(), MigrationRoute.migrate(workflow, next, revisions, null, actor, now));
+                }
+            }
+        }
         // No mutations happen until ALL migrations have passed validation.
         workflows.putAll(replacements);
         replacements.values().forEach(this::enqueue);
         definitions.put(next.name(), List.copyOf(revisions));
         return true;
+    }
+
+    @Override
+    public synchronized MigrationPreview previewMigration(UUID id, int targetRevision, MigrationPlan direct, Actor actor, Instant now) {
+        var current = find(id).orElseThrow(() -> new java.util.NoSuchElementException("Unknown workflow: " + id));
+        var revisions = history(current.definition().name());
+        var target = target(revisions, targetRevision, true);
+        return MigrationPreview.evaluateInstance(current, target, revisions, direct, actor, now);
+    }
+
+    @Override
+    public synchronized Workflow migrate(UUID id, long expectedVersion, int targetRevision, MigrationPlan direct, Actor actor, Instant now) {
+        var current = find(id).orElseThrow(() -> new java.util.NoSuchElementException("Unknown workflow: " + id));
+        if (current.version() != expectedVersion) throw new java.util.ConcurrentModificationException("Workflow changed; refresh and retry migration");
+        var revisions = history(current.definition().name());
+        var target = target(revisions, targetRevision, false);
+        var replacement = MigrationRoute.migrate(current, target, revisions, direct, actor, now);
+        if (replacement != current) {
+            workflows.put(id, replacement);
+            enqueue(replacement);
+        }
+        return replacement;
+    }
+
+    private static WorkflowDefinition target(List<DefinitionRevision> revisions, int revision, boolean allowLatest) {
+        if (revision < 0 || revision == 0 && !allowLatest) throw new IllegalArgumentException("An explicit positive target revision is required");
+        if (revision == 0) return revisions.getLast().definition();
+        return revisions.stream().map(DefinitionRevision::definition).filter(definition -> definition.revision() == revision).findFirst()
+                .orElseThrow(() -> new java.util.NoSuchElementException("Unknown target revision: " + revision));
     }
 
     @Override

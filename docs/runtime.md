@@ -28,8 +28,11 @@ schema with migration checksum validation. Data is stored in the Compose
 `postgres-data` volume; stopping/restarting containers retains it. Removing the
 volume explicitly removes workflow history.
 
-State, audit, and outbox commit together. Definition publication migrates every
-instance in one transaction, including terminal instances and compensation. Worker
+State, audit, and outbox commit together. Default `MIGRATE_ALL` publication migrates
+every instance in one transaction, including terminal instances and compensation.
+`KEEP_EXISTING` changes the definition for new submissions while existing instances
+continue on their revisions. Individual instances can later migrate to any newer
+published revision using saved mappings or a direct plan. Worker
 lease recovery, retry eligibility, fork/join waits, compensation order, schedule
 versions, and worker membership live in the database. Any server can resume recovery.
 Capacity-increasing claims are serialized across sessions for cross-workflow limits.
@@ -108,7 +111,10 @@ as one URL segment. Success reports can be retried using their original token.
 | `POST /workflows/{id}/cancel` | `workflow:write` | Fence unfinished work; external effects remain |
 | `POST /workflows/{id}/replay` | `workflow:write` | New current-version instance with lineage; terminal originals only |
 | `GET /definitions/{name}/versions` | `workflow:read` | Definition and migration history |
-| `POST /definitions/{name}/versions` | `definition:write` | `{definition, migration}`; all-instance atomic migration |
+| `POST /definitions/{name}/versions/preview` | `definition:write` | `{definition, migration?, mode?}`; read-only impacts and blockers; omitted mapping is suggested |
+| `POST /definitions/{name}/versions` | `definition:write` | `{definition, migration, mode?}`; `MIGRATE_ALL` (default) or `KEEP_EXISTING` |
+| `POST /workflows/{id}/migration/preview` | `definition:write` | `{targetRevision?, migration?}`; omitted/zero target means latest; omitted mapping uses stored revision plans |
+| `POST /workflows/{id}/migrate` | `definition:write` | `{targetRevision, expectedVersion, migration?}`; atomic instance migration to the explicit published target; stale instance version returns 409 |
 | `POST /workflows/{id}/claim` | `task:claim` | `{leaseSeconds,generation}` -> assignment or 204 |
 | `POST /workflows/{id}/tasks/{task}/start` | `task:act` | `{token,generation}` |
 | `POST /workflows/{id}/tasks/{task}/heartbeat` | `task:act` | `{token,generation,leaseSeconds}` |
@@ -126,7 +132,10 @@ as one URL segment. Success reports can be retried using their original token.
 `kram:admin` grants all scopes. Actors are `human`, `worker`, or `service`.
 A human claim selects only human tasks and needs no worker registration.
 Machine/custom claims must use a live registration generation. Subsequent actions
-must match both the lease token and authenticated owner. Worker registration
+must match the lease token and the authenticated owner's kind and ID. These
+checks, membership fencing, and heartbeat bounds run through engine input ports
+for every transport. Duplicate completion receipts also require the original
+actor identity; they remain valid after membership expires. Worker registration
 cannot advertise human tasks. Human actions use the same lease/start/complete
 state machine, with an appropriate lease length and task timeout.
 

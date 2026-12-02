@@ -5,6 +5,82 @@ instances (UUIDs with execution state and an independent concurrency version).
 The first submission registers revision 1. Later submissions must use the exact
 current definition. Changes use `WorkflowOperations.publish`, never an in-place edit.
 Definition history retains every revision, migration plan, author, and timestamp.
+Instances can remain on older revisions while new revisions are published.
+
+## Long-running instances and older revisions
+
+Publication and instance migration are separate choices. Both publication and its
+preview accept a `mode`:
+
+| Mode | Existing instances | New submissions, schedules, and replays |
+| --- | --- | --- |
+| `MIGRATE_ALL` (default for compatibility) | Migrate the entire family atomically, including instances several revisions behind | Use the new revision |
+| `KEEP_EXISTING` | Continue using their own immutable definition and current execution state | Use the new revision |
+
+For long-running workflows, use `KEEP_EXISTING` to release new business logic
+without revoking existing leases or changing a human's outstanding task. A short
+workflow can simply finish on its original revision. A long workflow can also
+finish there, or move to a newer published revision when the consumer chooses.
+Keep handlers for older task types available while those instances still need
+them. Definition versioning does not version the external worker code itself.
+
+To preview an instance that is two or more versions behind, call:
+
+```http
+POST /workflows/{id}/migration/preview
+Content-Type: application/json
+
+{}
+```
+
+Authentication requires `definition:write`. An omitted or zero `targetRevision`
+resolves the latest published revision under the repository lock. A positive
+`targetRevision` selects a specific published revision. With no `migration`, Kram
+uses the stored revision mappings, for example v1 → v2 → v3. Each instance result
+includes `fromRevision`, `toRevision`, `appliedRevisions`, and its concurrency
+`version`. Previewing changes no state.
+
+Apply the reviewed target with the exact returned instance version:
+
+```http
+POST /workflows/{id}/migrate
+Content-Type: application/json
+
+{"targetRevision": 3, "expectedVersion": 7}
+```
+
+`expectedVersion` is the instance concurrency version, not its definition revision.
+The mutation requires an explicit positive target and commits the whole route,
+audit events, and one final outbox notification in one transaction. Intermediate
+revisions only transform state: no handlers run, no intermediate snapshot is
+committed, and a live workflow cannot become completed early and skip work added
+by the final revision. Intermediate result invalidations are retained. Each applied
+revision is recorded in the audit trail, together with the mapping decisions.
+
+If a worker advances or heartbeats the instance after preview, migration returns
+HTTP 409 without changes. Preview the new state before retrying. If v4 is published
+after a preview targeting v3, that request still targets v3; it never silently
+retargets to v4. Preview again with `{}` to choose the latest. A same-revision
+request with a current instance version and no mapping is a no-op and preserves
+leases. Replaying a successful request with its old `expectedVersion` returns 409;
+read the instance to confirm its current revision. Downgrades are rejected.
+
+Some historical mappings may be incompatible with an old instance's current graph
+position. Preview reports the failing revision and blocker. Supply an explicit
+`migration` mapping from that instance's source revision directly to the target
+in both requests to bypass those intermediate mappings. Direct plans can rename,
+reset, remove, and resume work using the same validation as ordinary migrations;
+they cover every source node. The target must already be published. A direct plan
+does not automatically inherit intermediate resets, so the author must account
+for those business changes. In saved-route previews, `migration` remains null;
+the displayed task impacts are not a replacement direct plan.
+
+For a family containing v1, v2, and v3 instances, `MIGRATE_ALL` publication of v4
+evaluates each instance's complete route to v4 before committing. One incompatible
+instance rolls back that publication. Use `KEEP_EXISTING` to release v4 independently,
+then migrate individual instances with suitable plans. No database schema change
+is required; the existing definition history and instance snapshots retain the
+information needed after a server restart.
 
 ## Graph execution
 
@@ -85,16 +161,94 @@ missing history tails against the instance snapshot. Database administrators rem
 trusted; this is not an externally signed ledger. The optional memory adapter
 still loses its data on process exit.
 
+## Previewing a workflow change
+
+Consumers can publish a successor revision while instances are running, waiting
+for a human, retrying, compensating, or already terminal. Start with a read-only
+preview before publishing:
+
+```http
+POST /definitions/approval/versions/preview
+Authorization: Bearer <designer token>
+Content-Type: application/json
+
+{"definition": {"name": "approval", "revision": 2, "tasks": ["..."], "concurrencyLimit": 1}}
+```
+
+Supply a complete valid definition in place of the abbreviated example. The
+endpoint requires `definition:write`, like publication. Omit `migration` to get a
+suggested mapping: identical tasks with the same ID keep their results, changed
+tasks with the same ID reset, removed IDs are explicitly removed, and new IDs
+become new work. Renames and business equivalence require review; a changed timeout
+or priority also counts as a changed task. The suggestion never chooses a resume
+point or publishes anything automatically.
+
+The response contains `fromRevision`, `toRevision`, `migration`, `instanceCount`,
+`migratable`, definition-level `blockers`, and `instances`. Each instance identifies
+its UUID, concurrency version, current/resulting status, task changes, and any
+blockers, source/target revisions, and `appliedRevisions`. In publication previews,
+the top-level `fromRevision` is the latest catalog revision; individual instances
+may start earlier. Task actions are `PRESERVE`, `REQUEUE`, `RESET`, `REMOVE`, or `ADD`;
+`before`/`after` show the task statuses and `leaseRevoked` identifies fenced work.
+This includes resets of downstream DAG results caused by invalidated prerequisites.
+Outputs, task input, lease tokens, and audit contents are excluded. A valid preview
+request returns HTTP 200 even when `migratable` is false. Definition-level errors
+appear in `blockers`; instance-specific errors appear on the affected instances.
+
+Edit the returned `migration` as needed, then preview again with
+`{"definition": ..., "migration": ...}`. A removed active node or incompatible
+fork/join state needs an explicit `resumeAt` in the new routed graph. Resetting a
+completed routed task also requires a resume point so a recorded join arrival
+cannot silently stand in for work that should rerun. A resume point applies to
+every unfinished instance migrating through that plan, so choose it to match their
+business state. An instance-specific direct plan lets consumers choose different
+resume points for different instances. Terminal and compensating instances retain
+their existing lifecycle.
+
+Publish the reviewed definition and mapping to
+`POST /definitions/{name}/versions`. Publication still requires an explicit mapping.
+Set `mode` to `KEEP_EXISTING` in both requests to release a revision for new
+instances only. Such previews validate the proposed revision mapping and report
+zero affected instances; they do not claim that old instances can migrate through
+it. Use the instance preview when ready to move an old instance.
+Preview runs against a consistent family snapshot and changes no workflow,
+definition history, audit, or outbox. It does not reserve state: workers may move
+between preview and publication. `MIGRATE_ALL` publication revalidates every current instance
+under the family lock and either commits everything or commits nothing. Refresh
+the preview after a conflict or rejected publication. The family is briefly locked
+while either operation evaluates its instances; large families need sufficient
+request time and memory.
+
+Java consumers can use `WorkflowApi.preview(next, null, actor)` or the
+`WorkflowOperations.preview` input port. Use `preview.migration()` as the starting
+point for an explicit plan passed to `publish`. The Python example provides the
+same flow from the command line:
+
+```powershell
+python examples/python/migrate.py --definition next-definition.json --plan-out migration.json
+# Review migration.json and the preview, then validate the reviewed mapping:
+python examples/python/migrate.py --definition next-definition.json --migration migration.json
+python examples/python/migrate.py --definition next-definition.json --migration migration.json --publish
+```
+
+The script uses the standard example connection options (`--url`, `--token-file`,
+`--ca-file`, and optional mTLS files). It prints the preview as JSON and exits with
+code 2 for a blocked plan. `--publish` first previews the explicit plan and only
+publishes if it passes; the server still revalidates the transaction. `--plan-out`
+refuses to overwrite an existing file.
+
 ## Mandatory migration mappings
 
-Every successor revision must be exactly `current + 1` and retain the definition
-name. Its `MigrationPlan.nodes` must cover exactly every previous node. Each decision
+Every published successor must be exactly `current + 1` and retain the definition
+name. An instance's direct migration can connect any earlier revision to a newer
+published revision of that family. Its `MigrationPlan.nodes` must cover exactly
+every source node. Each decision
 selects one of these policies:
 
 | Decision | Meaning |
 | --- | --- |
 | `Node.keep("newId")` | Map or rename the node; retain successful output and execution identity |
-| `new Node("newId", true)` | Reset to a fresh execution identity and discard the current output |
+| `Node.reset("newId")` | Reset to a fresh execution identity and discard the current output |
 | `Node.remove()` | Remove the old node explicitly |
 | Unmapped new node | Introduce fresh pending work |
 
@@ -110,10 +264,11 @@ var mapping = new MigrationPlan(Map.of(
 operations.publish(version2, mapping, new Actor("human", "designer"));
 ```
 
-Publication computes and validates every replacement before committing anything.
+`MIGRATE_ALL` publication computes and validates every replacement before committing anything.
 Definition history, all instances, and migration audit events become visible
-atomically. A concurrent claim or submission cannot leave an instance on an older
-revision. A competing publisher must refresh after a revision conflict. The local
+atomically. A concurrent claim or submission cannot escape that all-instance
+migration. `KEEP_EXISTING` deliberately retains older instances. A competing
+publisher must refresh after a revision conflict. The local
 adapter uses one monitor. The PostgreSQL adapter uses a definition-family
 transaction advisory lock and one transaction across all affected rows, audit,
 outbox, and the definition catalog.

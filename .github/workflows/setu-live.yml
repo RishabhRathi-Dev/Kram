@@ -1,0 +1,80 @@
+name: Live Setu compatibility
+
+on:
+  push:
+    paths: ['kram-broker/**', 'kram-broker-setu/**', 'scripts/verify-setu.py', 'scripts/check-coverage.py', 'config/setu-coverage-gates.json', 'pom.xml', '.github/workflows/setu-live.yml']
+  pull_request:
+    paths: ['kram-broker/**', 'kram-broker-setu/**', 'scripts/verify-setu.py', 'scripts/check-coverage.py', 'config/setu-coverage-gates.json', 'pom.xml', '.github/workflows/setu-live.yml']
+  workflow_dispatch:
+    inputs:
+      setu_ref:
+        description: Setu source revision to build (defaults to the pinned compatibility revision)
+        type: string
+        default: '84d67cae410e7da488809e5c3bb74bfa3b79535e'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: setu-live-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  setu:
+    name: Setu ${{ matrix.storage }} (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        storage: [IN_MEMORY, FILE]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7
+        with:
+          repository: RishabhRathi-Dev/Setu
+          ref: ${{ inputs.setu_ref || '84d67cae410e7da488809e5c3bb74bfa3b79535e' }}
+          path: .runtime/setu-source
+          persist-credentials: false
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '26'
+          cache: maven
+      - name: Retain broker JDK and source revision
+        shell: bash
+        run: |
+          echo "SETU_JAVA_HOME=$JAVA_HOME" >> "$GITHUB_ENV"
+          git -C .runtime/setu-source rev-parse HEAD > .runtime/setu-source-revision.txt
+      - name: Package the independent broker
+        working-directory: .runtime/setu-source
+        run: mvn -B -ntp -pl setu-server -am -DskipTests package
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '25'
+      - name: Verify Java 25 adapter against Java 26 broker
+        shell: bash
+        env:
+          SETU_STORAGE_MODE: ${{ matrix.storage }}
+        run: >-
+          python scripts/verify-setu.py --setu-home .runtime/setu-source
+          --setu-java-home "$SETU_JAVA_HOME" --kram-java-home "$JAVA_HOME"
+          --storage-mode "$SETU_STORAGE_MODE"
+      - name: Upload live test evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: setu-live-${{ matrix.os }}-${{ matrix.storage }}
+          path: |
+            .runtime/setu-live/*/*.log
+            .runtime/setu-live/*/*.json
+            .runtime/setu-live/*/*.xml
+            .runtime/setu-live/*/*.properties
+            .runtime/setu-source-revision.txt
+            kram-broker-setu/target/failsafe-reports/**
+            kram-broker-setu/target/site/jacoco/**
+          include-hidden-files: true
+          retention-days: 14
+          if-no-files-found: warn

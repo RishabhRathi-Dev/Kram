@@ -25,6 +25,7 @@ public final class RuntimeService implements RuntimeOperations {
 
     @Override public WorkerRegistration register(String id, Set<String> kinds, Set<String> types, Duration lifetime) {
         positive(lifetime);
+        if (kinds.contains("human")) throw new TaskAccessDeniedException();
         for (int attempt = 0; attempt < 64; attempt++) {
             long previous = repository.worker(id).map(WorkerRegistration::generation).orElse(0L);
             var next = new WorkerRegistration(id, kinds, types, clock.instant().plus(lifetime), previous + 1);
@@ -39,17 +40,88 @@ public final class RuntimeService implements RuntimeOperations {
         if (!repository.saveWorker(next, generation)) throw new LeaseRejectedException("Worker generation is stale");
         return next;
     }
-    public WorkerRegistration activeWorker(String id, long generation) {
+    private WorkerRegistration activeWorker(String id, long generation) {
         var worker = repository.worker(id).orElseThrow(() -> new LeaseRejectedException("Worker is not registered"));
         if (worker.generation() != generation || !clock.instant().isBefore(worker.expiresAt())) throw new LeaseRejectedException("Worker registration is expired or stale");
         return worker;
     }
     @Override public Optional<TaskAssignment> claimRegistered(UUID workflow, String id, long generation, Duration lease) {
-        positive(lease);
-        var worker = activeWorker(id, generation);
-        var remaining = Duration.between(clock.instant(), worker.expiresAt());
-        return workflows.claim(workflow, new Actor("worker", id), worker.kinds(), worker.types(), lease.compareTo(remaining) > 0 ? remaining : lease);
+        return claimWorker(workflow, new Actor("worker", id), generation, lease);
     }
+    private Optional<TaskAssignment> claimWorker(UUID workflow, Actor actor, long generation, Duration lease) {
+        positive(lease);
+        var worker = activeWorker(actor.id(), generation);
+        var remaining = Duration.between(clock.instant(), worker.expiresAt());
+        return workflows.claim(workflow, actor, worker.kinds(), worker.types(), lease.compareTo(remaining) > 0 ? remaining : lease);
+    }
+
+    @Override public Optional<TaskAssignment> claim(UUID workflow, Actor actor, long generation, Duration lease) {
+        positive(lease);
+        return actor.kind().equals("human")
+                ? workflows.claim(workflow, actor, Set.of("human"), Set.of(), lease)
+                : claimWorker(workflow, actor, generation, lease);
+    }
+
+    @Override public void start(UUID workflow, String task, UUID token, Actor actor, long generation) {
+        ownedTask(workflow, task, token, actor, generation);
+        workflows.start(workflow, task, token);
+    }
+
+    @Override public void heartbeat(UUID workflow, String task, UUID token, Actor actor, long generation, Duration lease) {
+        positive(lease);
+        var worker = ownedTask(workflow, task, token, actor, generation);
+        if (worker != null) {
+            var remaining = Duration.between(clock.instant(), worker.expiresAt());
+            if (lease.compareTo(remaining) > 0) lease = remaining;
+        }
+        workflows.heartbeat(workflow, task, token, lease);
+    }
+
+    @Override public void complete(UUID workflow, String task, UUID token, Actor actor, long generation, Map<String, String> output, String outcome) {
+        // A lost reply may be retried after the task advanced or worker membership expired.
+        // Match the full claim identity so a different actor kind cannot reuse a receipt.
+        if (workflows.get(workflow).auditTrail().stream().anyMatch(event -> event.action().equals("COMPLETED")
+                && task.equals(event.taskId()) && actor.equals(event.actor())
+                && Workflow.receipt(token).equals(event.details().get("receipt")))) return;
+        ownedTask(workflow, task, token, actor, generation);
+        workflows.complete(workflow, task, token, output, outcome);
+    }
+
+    @Override public void fail(UUID workflow, String task, UUID token, Actor actor, long generation, String error) {
+        ownedTask(workflow, task, token, actor, generation);
+        workflows.fail(workflow, task, token, error);
+    }
+
+    private WorkerRegistration ownedTask(UUID workflow, String taskId, UUID token, Actor actor, long generation) {
+        var workflowState = workflows.get(workflow);
+        var task = workflowState.tasks().get(taskId);
+        if (task == null) throw new NoSuchElementException("Unknown task");
+        if (task.lease() == null || !task.lease().workerId().equals(actor.id()) || !task.lease().token().equals(token)) {
+            throw new TaskAccessDeniedException();
+        }
+        var receipt = Workflow.receipt(token);
+        if (workflowState.auditTrail().stream().noneMatch(event -> event.action().equals("CLAIMED")
+                && actor.equals(event.actor()) && receipt.equals(event.details().get("receipt")))) {
+            throw new TaskAccessDeniedException();
+        }
+        if (task.definition().kind().equals("human")) {
+            if (!actor.kind().equals("human")) throw new TaskAccessDeniedException();
+            return null;
+        }
+        if (actor.kind().equals("human")) throw new TaskAccessDeniedException();
+        return activeWorker(actor.id(), generation);
+    }
+
+    @Override public List<Workflow> activeWorkflows(UUID after, int limit) {
+        if (limit < 1 || limit > 1000) throw new IllegalArgumentException("Limit must be 1..1000");
+        return repository.scanActive(after, limit);
+    }
+    @Override public List<WorkerRegistration> workers() { return repository.workers(clock.instant()); }
+    @Override public WorkflowSchedule getSchedule(UUID id) {
+        return repository.schedule(id).orElseThrow(() -> new NoSuchElementException("Unknown schedule"));
+    }
+    @Override public boolean healthy() { return repository.healthy(); }
+
     @Override public WorkflowSchedule schedule(String name, String cron, String zone, Instant at, Actor actor) {
         repository.definition(name).orElseThrow(() -> new NoSuchElementException("Unknown workflow definition"));
         var zoneId = ZoneId.of(zone);

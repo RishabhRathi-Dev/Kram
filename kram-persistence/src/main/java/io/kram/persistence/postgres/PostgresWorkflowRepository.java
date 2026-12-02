@@ -86,7 +86,10 @@ public final class PostgresWorkflowRepository implements RuntimeRepository {
     }
     @Override public Optional<WorkflowDefinition> definition(String name) { return tx(c -> definition(c, name)); }
     @Override public List<DefinitionRevision> history(String name) {
-        return tx(c -> query(c, DefinitionRevision.class, "SELECT data::text FROM kram_definition_revisions WHERE name=? ORDER BY revision", name));
+        return tx(c -> history(c, name));
+    }
+    private List<DefinitionRevision> history(Connection c, String name) throws SQLException {
+        return query(c, DefinitionRevision.class, "SELECT data::text FROM kram_definition_revisions WHERE name=? ORDER BY revision", name);
     }
     @Override public Optional<Workflow> find(UUID id) {
         return tx(c -> scalar(c, "SELECT data::text FROM kram_workflows WHERE id=?", id).map(s -> json.read(s, Workflow.class)));
@@ -136,18 +139,77 @@ public final class PostgresWorkflowRepository implements RuntimeRepository {
         append(c, current, next);
     }
 
+    @Override public MigrationPreview preview(WorkflowDefinition previous, WorkflowDefinition next, MigrationPlan plan, Actor actor, Instant now) {
+        return preview(previous, next, plan, PublicationMode.MIGRATE_ALL, actor, now);
+    }
+    @Override public MigrationPreview preview(WorkflowDefinition previous, WorkflowDefinition next, MigrationPlan plan, PublicationMode mode, Actor actor, Instant now) {
+        Objects.requireNonNull(mode);
+        return tx(c -> {
+            // Inserts, claims, and publications take the same family lock. The preview therefore
+            // observes one stable family without changing snapshots, audit, outbox, or catalog.
+            familyLock(c, previous.name());
+            if (definition(c, previous.name()).filter(previous::equals).isEmpty()) {
+                throw new ConcurrentModificationException("Definition changed; refresh and retry preview");
+            }
+            var instances = mode == PublicationMode.KEEP_EXISTING ? List.<Workflow>of()
+                    : query(c, Workflow.class, "SELECT data::text FROM kram_workflows WHERE name=? ORDER BY id", previous.name());
+            return MigrationPreview.evaluatePublication(previous, next, plan, actor, now, instances, history(c, previous.name()));
+        });
+    }
+
     @Override public boolean publish(WorkflowDefinition previous, WorkflowDefinition next, MigrationPlan plan, Actor actor, Instant now) {
+        return publish(previous, next, plan, PublicationMode.MIGRATE_ALL, actor, now);
+    }
+    @Override public boolean publish(WorkflowDefinition previous, WorkflowDefinition next, MigrationPlan plan, PublicationMode mode, Actor actor, Instant now) {
+        Objects.requireNonNull(mode);
         return tx(c -> {
             familyLock(c, previous.name());
             if (definition(c, previous.name()).filter(previous::equals).isEmpty()) return false;
+            if (next.revision() != previous.revision() + 1) throw new IllegalArgumentException("Publication must create the next revision");
             plan.validate(previous, next);
-            var originals = query(c, Workflow.class, "SELECT data::text FROM kram_workflows WHERE name=? ORDER BY id FOR UPDATE", previous.name());
-            var migrated = originals.stream().map(w -> w.migrate(next, plan, actor, now)).toList();
-            for (int i = 0; i < originals.size(); i++) replace(c, originals.get(i), migrated.get(i));
+            var revisions = new ArrayList<>(history(c, previous.name()));
+            revisions.add(new DefinitionRevision(next, plan, actor, now));
+            if (mode == PublicationMode.MIGRATE_ALL) {
+                var originals = query(c, Workflow.class, "SELECT data::text FROM kram_workflows WHERE name=? ORDER BY id FOR UPDATE", previous.name());
+                var migrated = originals.stream().map(w -> MigrationRoute.migrate(w, next, revisions, null, actor, now)).toList();
+                for (int i = 0; i < originals.size(); i++) replace(c, originals.get(i), migrated.get(i));
+            }
             execute(c, "UPDATE kram_definitions SET revision=?,data=?::jsonb WHERE name=?", next.revision(), json.write(next), next.name());
             execute(c, "INSERT INTO kram_definition_revisions VALUES(?,?,?::jsonb)", next.name(), next.revision(), json.write(new DefinitionRevision(next, plan, actor, now)));
             return true;
         });
+    }
+
+    @Override public MigrationPreview previewMigration(UUID id, int targetRevision, MigrationPlan direct, Actor actor, Instant now) {
+        return tx(c -> {
+            var current = migrationSource(c, id);
+            var revisions = history(c, current.definition().name());
+            return MigrationPreview.evaluateInstance(current, target(revisions, targetRevision, true), revisions, direct, actor, now);
+        });
+    }
+    @Override public Workflow migrate(UUID id, long expectedVersion, int targetRevision, MigrationPlan direct, Actor actor, Instant now) {
+        return tx(c -> {
+            var current = migrationSource(c, id);
+            if (current.version() != expectedVersion) throw new ConcurrentModificationException("Workflow changed; refresh and retry migration");
+            var revisions = history(c, current.definition().name());
+            var replacement = MigrationRoute.migrate(current, target(revisions, targetRevision, false), revisions, direct, actor, now);
+            if (replacement != current) replace(c, current, replacement);
+            return replacement;
+        });
+    }
+    private Workflow migrationSource(Connection c, UUID id) throws SQLException {
+        var name = scalar(c, "SELECT name FROM kram_workflows WHERE id=?", id)
+                .orElseThrow(() -> new NoSuchElementException("Unknown workflow: " + id));
+        familyLock(c, name);
+        // Re-read after the lock: a command or publication may have committed while we waited.
+        return json.read(scalar(c, "SELECT data::text FROM kram_workflows WHERE id=? FOR UPDATE", id)
+                .orElseThrow(() -> new NoSuchElementException("Unknown workflow: " + id)), Workflow.class);
+    }
+    private static WorkflowDefinition target(List<DefinitionRevision> revisions, int revision, boolean allowLatest) {
+        if (revision < 0 || revision == 0 && !allowLatest) throw new IllegalArgumentException("An explicit positive target revision is required");
+        if (revision == 0) return revisions.getLast().definition();
+        return revisions.stream().map(DefinitionRevision::definition).filter(definition -> definition.revision() == revision).findFirst()
+                .orElseThrow(() -> new NoSuchElementException("Unknown target revision: " + revision));
     }
 
     private void append(Connection c, Workflow previous, Workflow next) throws SQLException {

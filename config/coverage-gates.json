@@ -1,0 +1,10 @@
+{
+  "kram-engine": {"LINE": 90, "BRANCH": 70},
+  "kram-api": {"LINE": 75},
+  "kram-worker": {"LINE": 70, "BRANCH": 45},
+  "kram-persistence": {"LINE": 85, "BRANCH": 60},
+  "kram-security": {"LINE": 60, "BRANCH": 45},
+  "kram-broker": {"LINE": 90, "BRANCH": 80},
+  "kram-broker-kafka": {"LINE": 85, "BRANCH": 60},
+  "kram-server": {"LINE": 45, "BRANCH": 40}
+}

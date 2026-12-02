@@ -14,7 +14,7 @@ TLS/JWT, cron parsing, and broker clients live outside the engine.
 | --- | --- |
 | Graph workflows | Parallel dependency DAGs; named outcomes; nested fork/join graphs inside loops; declared sink; configurable visit bound |
 | Task adapters | Human inbox, machine handlers, and open task kinds through engine ports |
-| Audit and evolution | Actor-attributed history; immutable definition revisions; mandatory mappings; atomic migration of every instance |
+| Audit and evolution | Actor-attributed history; immutable revisions; suggested mappings and impact previews; keep existing instances on their revisions or migrate atomically across multiple versions |
 | PostgreSQL | Transactional state, retry/lease recovery, schedules, workers, audit hash chains, and outbox |
 | Scheduling | Background recovery, one-shot and timezone-aware UNIX cron schedules, durable catch-up |
 | Distributed workers | Separate HTTPS workers, registration generations, task and membership heartbeats, bounded execution pools |
@@ -36,6 +36,7 @@ Requires JDK 25, Maven 3.9+, and Python 3.10+ for certificate provisioning tests
 
 ```powershell
 mvn "-Pcoverage,stress" clean verify
+python scripts/check-coverage.py
 ./scripts/run-demo.ps1 -SkipBuild
 ```
 
@@ -133,6 +134,14 @@ The engine has no runtime library dependencies. Persistence implements
 Broker clients never decide whether a task succeeded: all execution still claims,
 starts, heartbeats, and reports through the engine.
 
+Inbound adapters invoke engine input ports only. `RuntimeOperations` includes
+`RuntimeQueries` and `AuthenticatedTaskOperations`: task ownership, worker
+generation checks, membership-bounded leases, and completion receipts are engine
+policy. HTTP handles authentication, scopes, request conversion, and response
+mapping. Transport JSON is independent of persistence snapshots. Compiled-class
+and Maven dependency tests enforce the layer and module boundaries, including
+fully qualified references and generic signatures.
+
 | Module | Responsibility |
 | --- | --- |
 | `kram-engine` | Graph state, leases, retries, capacity policy, compensation, version migration, schedules, worker membership, ports |
@@ -155,9 +164,12 @@ reset gets a new key.
 
 Every accepted command persists the new immutable snapshot, appended audit
 events, and an outbox wakeup in one transaction. Definition publication locks the
-definition family and migrates all instances in the same transaction. Invalid
-mappings roll back the entire publication. Completed/failed instances receive the
-new revision without re-executing historical work.
+definition family. Its default `MIGRATE_ALL` mode migrates every instance in that
+transaction; `KEEP_EXISTING` releases the new revision while existing instances
+keep running unchanged. Old instances can later migrate across multiple revisions
+using saved mappings or an explicit direct plan. Previews show effects and blockers;
+instance migrations check the reviewed target and concurrency version. Invalid
+transitions roll back the whole operation. Terminal instances are never reopened.
 
 Named graph routes can fork only with an explicit matching join. Token contexts
 and join arrivals are persisted by fork visit, so nested branches and repeated
@@ -190,3 +202,12 @@ their respective runtimes to validate in the target environment.
 
 Further details: [architecture](docs/architecture.md), [runtime/API](docs/runtime.md),
 [workflow evolution](docs/workflow-evolution.md), [development/CI/benchmarks](docs/development.md).
+
+## Development follow-up
+
+The capabilities above are implemented; this README does not define an unfinished
+feature roadmap. CI enforces module coverage floors from combined runtime reports.
+The dedicated Setu compatibility workflow builds a pinned Java 26 broker and checks
+the Java 25 adapter in memory and file modes. Validation on target container and
+Kubernetes runtimes remains deployment follow-up work.
+See [development follow-up](docs/development.md#development-follow-up) for scope.

@@ -7,7 +7,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 
-public interface RuntimeOperations {
+public interface RuntimeOperations extends RuntimeQueries, AuthenticatedTaskOperations {
     WorkerRegistration register(String workerId, Set<String> kinds, Set<String> types, Duration lifetime);
     WorkerRegistration heartbeatWorker(String workerId, long generation, Duration lifetime);
     Optional<TaskAssignment> claimRegistered(UUID workflowId, String workerId, long generation, Duration lease);

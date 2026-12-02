@@ -70,6 +70,55 @@ class PostgresWorkflowRepositoryIT extends WorkflowRepositoryContract {
         }
     }
 
+    @Test void onlyOneConcurrentMigrationCommitsAndItsRouteSurvivesAdapterRecreation() throws Exception {
+        var source = source();
+        var first = repository(source);
+        var now = Instant.now();
+        var clock = Clock.fixed(now, ZoneOffset.UTC);
+        var service = new WorkflowService(first, clock);
+        var original = service.submit(definition(1));
+        var oldClaim = service.claim(original.id(), "old-worker", Duration.ofMinutes(1)).orElseThrow();
+        var plan = new MigrationPlan(Map.of("a", MigrationPlan.Node.keep("a")), null);
+        assertTrue(first.publish(definition(1), definition(2), plan, PublicationMode.KEEP_EXISTING, Actor.SYSTEM, now));
+        assertTrue(first.publish(definition(2), definition(3), plan, PublicationMode.KEEP_EXISTING, Actor.SYSTEM, now));
+
+        var second = repository(source);
+        var preview = second.previewMigration(original.id(), 0, null, Actor.SYSTEM, now);
+        assertTrue(preview.migratable());
+        assertEquals(3, preview.toRevision());
+        assertEquals(List.of(2, 3), preview.instances().getFirst().appliedRevisions());
+        long version = preview.instances().getFirst().version();
+        var outboxBefore = second.outboxStats();
+        var gate = new CountDownLatch(1);
+        try (var pool = Executors.newFixedThreadPool(2)) {
+            var results = new ArrayList<Future<Boolean>>();
+            for (var repository : List.of(first, second)) {
+                results.add(pool.submit(() -> {
+                    gate.await();
+                    try {
+                        repository.migrate(original.id(), version, preview.toRevision(), null, Actor.SYSTEM, now);
+                        return true;
+                    } catch (ConcurrentModificationException stale) { return false; }
+                }));
+            }
+            gate.countDown();
+            assertNotEquals(results.getFirst().get(10, TimeUnit.SECONDS), results.getLast().get(10, TimeUnit.SECONDS));
+        }
+        var restarted = repository(source);
+        var migrated = restarted.find(original.id()).orElseThrow();
+        assertEquals(3, migrated.definition().revision());
+        assertEquals(oldClaim.executionKey(), migrated.tasks().get("a").executionKey());
+        assertNull(migrated.tasks().get("a").lease());
+        assertEquals(2, migrated.auditTrail().stream().filter(event -> event.action().equals("MIGRATED")).count());
+        assertEquals(outboxBefore.pending() + 1, restarted.outboxStats().pending());
+        assertTrue(restarted.verifyAudit(original.id()));
+        var worker = new WorkflowService(restarted, clock);
+        assertThrows(LeaseRejectedException.class, () -> worker.complete(original.id(), "a", oldClaim.lease().token(), Map.of()));
+        complete(worker, original.id(), "a", "default");
+        assertEquals(WorkflowStatus.COMPLETED, worker.get(original.id()).status());
+        assertTrue(restarted.verifyAudit(original.id()));
+    }
+
     @Test void outboxLeaseRecoveryAndAcknowledgmentAreFenced() {
         var repo = repository(source()); var now = Instant.now();
         repo.insert(Workflow.create(UUID.randomUUID(), definition(1), now));

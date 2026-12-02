@@ -2,12 +2,14 @@
 
 The engine owns domain policy, driving ports, and persistence/observation ports.
 Its domain imports only JDK types. Its POM has no runtime dependencies.
-Architecture tests enforce that boundary.
+Architecture tests inspect compiled dependencies and Maven module declarations;
+fully qualified references, field descriptors, and generic signatures are checked.
 
 ```text
 HumanTaskApi / WorkflowApi / HTTPS / LocalWorker / HttpTaskClient
                                  |
-                WorkflowOperations / TaskOperations / RuntimeOperations
+          WorkflowOperations / TaskOperations / RuntimeOperations
+                     RuntimeQueries / AuthenticatedTaskOperations
                                  |
                   WorkflowService / RuntimeService
                                  |
@@ -26,8 +28,25 @@ KramServerMain and KramWorkerMain construct and manage concrete components.
 ```
 
 The engine never imports JDBC, JSON, Kafka, Setu, HTTP, TLS, JWT, or framework
-classes. JDBC and JSON encoding are confined to persistence adapters. Security
-and networking are inbound adapter responsibilities.
+classes. Filesystem, network, SQL, and executor dependencies are also forbidden in
+the engine. Domain types cannot depend on application services or ports; input
+and output ports cannot depend on each other or concrete services.
+
+Inbound HTTP, local API, and worker adapters depend on input ports and domain
+contracts. They cannot reach repositories or concrete application services.
+Runtime queries (active workflows, live workers, schedules, readiness) pass through
+RuntimeQueries. AuthenticatedTaskOperations owns task identity/lease checks,
+membership fencing, heartbeat bounds, and idempotent completion checks. A claim
+and its completion receipt bind both actor kind and ID. RuntimeOperations groups
+these runtime contracts with registration and scheduling commands.
+
+Only the server/demo composition roots construct concrete engine services and
+persistence adapters. Outbox and metrics adapters use engine output ports. JDBC
+and snapshot JSON belong to persistence; HTTP and broker payloads use a separate
+transport JSON codec. RepositoryException is an engine-owned failure contract, so
+HTTP can map storage unavailability without importing a database adapter.
+Authentication, scopes, TLS, networking, and HTTP status mapping remain adapter
+responsibilities.
 
 ## Aggregate and graph state
 
@@ -84,9 +103,15 @@ The database stores:
 | kram_schema_versions | Applied SQL migration checksums |
 
 Ordinary changes lock the definition family and compare the instance version.
-Publication uses the same family lock, validates all replacements, and commits
-the catalog, history, every instance, audit, and outbox together. Concurrent
-submissions cannot insert a stale revision. No other process sees partial migration.
+Publication uses the same family lock. `MIGRATE_ALL` validates the complete route
+from each instance's revision and commits catalog, history, instances, audit, and
+outbox together. `KEEP_EXISTING` updates only the catalog/history. Concurrent new
+submissions cannot insert a stale revision; existing instances continue executing
+their own immutable definitions. Instance migration checks its expected concurrency
+version under that lock and applies saved revision mappings or a direct plan to an
+explicit published target. Intermediate transformations never execute tasks or
+complete live workflows early. Only the final snapshot is committed; no other
+process sees partial migration.
 
 Audit events and outbox intent are appended in the same transaction as state.
 Audit verification checks sequence, canonical event data, hash links, and the

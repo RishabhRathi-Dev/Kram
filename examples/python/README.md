@@ -32,6 +32,7 @@ JSON receipt. No payment is charged and no email is sent.
 | [worker.py](worker.py) | Registers Python handlers and executes leased tasks through the API |
 | [events.py](events.py) | Reads audit events, optionally reacting to Kafka notifications |
 | [client.py](client.py) | Shared HTTPS, bearer-token, and JSON request code |
+| [migrate.py](migrate.py) | Preview workflow changes, review mappings, and migrate existing instances atomically |
 | [provision-worker.py](provision-worker.py) | Creates a separate development worker identity |
 
 ## Start the API
@@ -99,6 +100,44 @@ idempotency key. The workflow should finish as `COMPLETED`.
 To keep a worker available for new orders, omit `--workflow`. It scans all active
 workflows with pagination and claims only its registered Python handler types.
 Use a separate worker identity for each concurrently running worker process.
+
+## Change a workflow and migrate existing instances
+
+Save a complete successor definition with the same name and the next revision
+number to `next-definition.json`. The operator needs `definition:write`:
+
+```powershell
+python examples/python/migrate.py --definition next-definition.json --plan-out migration.json
+# Review the task impacts and edit migration.json for renames, resets, or resumeAt.
+python examples/python/migrate.py --definition next-definition.json --migration migration.json
+python examples/python/migrate.py --definition next-definition.json --migration migration.json --publish
+```
+
+The first two commands only preview. A blocked preview exits with code 2 and
+includes reasons; no instances change. Publishing requires the explicit reviewed
+mapping, checks it again, and atomically migrates the whole definition family.
+Existing leases are fenced; preserved work retains its execution idempotency key.
+Completed instances stay completed. See [migration semantics](../../docs/workflow-evolution.md#previewing-a-workflow-change)
+for graph resume points, changed-task resets, concurrency, and compensation.
+
+For long-running instances, add `--keep-existing` to the definition preview and
+publication commands. New instances use the new revision while older ones keep
+their state and leases. Release v2 and v3 this way, then migrate an older v1 instance
+when ready:
+
+```powershell
+python examples/python/migrate.py --definition next-definition.json --migration migration.json --keep-existing --publish
+$preview = python examples/python/migrate.py --workflow WORKFLOW_UUID | ConvertFrom-Json
+# Review $preview; its route can include several saved revision mappings.
+python examples/python/migrate.py --workflow WORKFLOW_UUID --target-revision $preview.toRevision --expected-version $preview.instances[0].version --apply
+```
+
+No `--migration` is needed to reuse saved mappings. If a historical step is
+incompatible, supply a reviewed direct source-to-target mapping with `--migration`
+for both preview and apply. The server checks the explicit target and instance
+version. A changed instance requires a new preview; a newly published revision
+does not silently change an already reviewed target. Short workflows can finish
+on their original revision without migrating at all.
 
 ## React to Kafka events
 

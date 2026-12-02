@@ -194,7 +194,17 @@ public record Workflow(UUID id, WorkflowDefinition definition, WorkflowStatus st
     }
 
     public Workflow migrate(WorkflowDefinition replacement, MigrationPlan plan, Actor actor, Instant now) {
+        return migrate(replacement, plan, actor, now, true);
+    }
+
+    /** Intermediate historical revisions must not complete an instance before its final target is applied. */
+    Workflow migrate(WorkflowDefinition replacement, MigrationPlan plan, Actor actor, Instant now, boolean advance) {
         plan.validate(definition, replacement);
+        if (!terminal() && status != WorkflowStatus.COMPENSATING && replacement.graph() != null && plan.resumeAt() == null
+                && plan.nodes().entrySet().stream().anyMatch(entry -> entry.getValue().reset()
+                && tasks.get(entry.getKey()).status() == TaskStatus.SUCCESS)) {
+            throw new IllegalArgumentException("Resetting completed routed work requires resumeAt");
+        }
         var next = new LinkedHashMap<String, TaskExecution>();
         replacement.tasks().forEach(t -> {
             var execution = TaskExecution.pending(t, now);
@@ -243,9 +253,16 @@ public record Workflow(UUID id, WorkflowDefinition definition, WorkflowStatus st
         }
         var migrated = new Workflow(id, replacement, terminal() || status == WorkflowStatus.COMPENSATING ? status : WorkflowStatus.CREATED,
                 next, createdAt, version + 1, auditTrail, nextCursor, nextRuntime, compensationLog);
-        if (!terminal()) migrated = migrated.advance(now);
-        return migrated.audited(this, actor, "MIGRATED", null, now,
-                Map.of("fromVersion", Integer.toString(definition.revision()), "toVersion", Integer.toString(replacement.revision())));
+        if (advance && !terminal()) migrated = migrated.advance(now);
+        var details = new LinkedHashMap<String, String>();
+        details.put("fromVersion", Integer.toString(definition.revision()));
+        details.put("toVersion", Integer.toString(replacement.revision()));
+        plan.nodes().forEach((source, mapping) -> {
+            details.put("mapping.target." + source, mapping.target());
+            details.put("mapping.reset." + source, Boolean.toString(mapping.reset()));
+        });
+        if (plan.resumeAt() != null) details.put("resumeAt", plan.resumeAt());
+        return migrated.audited(this, actor, "MIGRATED", null, now, details);
     }
 
     private TaskExecution failed(TaskExecution task, String error, Instant now) {

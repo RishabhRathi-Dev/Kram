@@ -5,6 +5,8 @@ import io.kram.engine.domain.WorkflowDefinition;
 import io.kram.engine.domain.Actor;
 import io.kram.engine.domain.DefinitionRevision;
 import io.kram.engine.domain.MigrationPlan;
+import io.kram.engine.domain.MigrationPreview;
+import io.kram.engine.domain.PublicationMode;
 import io.kram.engine.domain.ExecutionLimits;
 import io.kram.engine.domain.CapacityExceededException;
 import io.kram.engine.port.out.WorkflowObserver;
@@ -57,11 +59,18 @@ public final class WorkflowService implements WorkflowOperations {
 
     @Override
     public WorkflowDefinition publish(WorkflowDefinition definition, MigrationPlan mapping, Actor actor) {
+        return publish(definition, mapping, PublicationMode.MIGRATE_ALL, actor);
+    }
+
+    @Override
+    public WorkflowDefinition publish(WorkflowDefinition definition, MigrationPlan mapping, PublicationMode mode, Actor actor) {
         Objects.requireNonNull(mapping, "Every new version requires a migration mapping");
         Objects.requireNonNull(actor);
+        Objects.requireNonNull(mode);
         var previous = repository.definition(definition.name()).orElseThrow(() -> new NoSuchElementException("Unknown definition"));
+        if (definition.revision() != previous.revision() + 1) throw new IllegalArgumentException("Publication requires the next consecutive revision");
         mapping.validate(previous, definition);
-        if (!repository.publish(previous, definition, mapping, actor, clock.instant())) {
+        if (!repository.publish(previous, definition, mapping, mode, actor, clock.instant())) {
             throw new ConcurrentModificationException("Definition changed; refresh and retry publication");
         }
         return definition;
@@ -69,6 +78,33 @@ public final class WorkflowService implements WorkflowOperations {
 
     @Override
     public List<DefinitionRevision> history(String name) { return repository.history(name); }
+
+    @Override
+    public MigrationPreview preview(WorkflowDefinition definition, MigrationPlan mapping, Actor actor) {
+        return preview(definition, mapping, PublicationMode.MIGRATE_ALL, actor);
+    }
+
+    @Override
+    public MigrationPreview preview(WorkflowDefinition definition, MigrationPlan mapping, PublicationMode mode, Actor actor) {
+        Objects.requireNonNull(definition);
+        Objects.requireNonNull(actor);
+        Objects.requireNonNull(mode);
+        var previous = repository.definition(definition.name()).orElseThrow(() -> new NoSuchElementException("Unknown definition"));
+        return repository.preview(previous, definition, mapping == null ? MigrationPlan.suggest(previous, definition) : mapping,
+                mode, actor, clock.instant());
+    }
+
+    @Override
+    public MigrationPreview previewMigration(UUID id, int targetRevision, MigrationPlan mapping, Actor actor) {
+        if (targetRevision < 0) throw new IllegalArgumentException("Target revision must be zero (latest) or positive");
+        return repository.previewMigration(Objects.requireNonNull(id), targetRevision, mapping, Objects.requireNonNull(actor), clock.instant());
+    }
+
+    @Override
+    public Workflow migrate(UUID id, long expectedVersion, int targetRevision, MigrationPlan mapping, Actor actor) {
+        if (expectedVersion < 0 || targetRevision < 1) throw new IllegalArgumentException("Expected version and explicit target revision are required");
+        return repository.migrate(Objects.requireNonNull(id), expectedVersion, targetRevision, mapping, Objects.requireNonNull(actor), clock.instant());
+    }
 
     @Override
     public Workflow get(UUID id) {

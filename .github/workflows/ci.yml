@@ -35,7 +35,9 @@ jobs:
           cache: maven
       - name: Unit, architecture, repository, and runtime integration tests
         run: mvn -B -ntp -Pcoverage clean verify
-      - name: Benchmark report tooling tests
+      - name: Enforce combined module coverage floors
+        run: python scripts/check-coverage.py
+      - name: Verification tooling tests
         run: python -m unittest discover -s scripts/tests -v
       - name: Python application and event example tests
         run: python -m unittest discover -s examples/python/tests -v

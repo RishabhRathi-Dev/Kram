@@ -71,7 +71,7 @@ class HttpRuntimeIT {
         var runtime = new RuntimeService(repository, engine, new CronScheduleCalculator(), clock);
         var auth = new JwtAuthenticator(() -> new JWKSet(key.toPublicJWK()), Set::of, "test", "kram", clock);
         try (var server = new KramHttpServer(new InetSocketAddress("127.0.0.1", 0),
-                () -> TlsContexts.load(certificates.resolve("certs/server.p12"), password, certificates.resolve("certs/trust.p12"), password), true, auth, engine, runtime, repository, metrics, clock)) {
+                () -> TlsContexts.load(certificates.resolve("certs/server.p12"), password, certificates.resolve("certs/trust.p12"), password), true, auth, engine, runtime, metrics, clock)) {
             server.start(); var base = URI.create("https://localhost:" + server.port());
             var operator = client("operator"); String admin = token("operator", "human", "kram:admin");
             assertEquals(401, request(operator, base, "GET", "/workflows", null, null).statusCode());
@@ -97,7 +97,7 @@ class HttpRuntimeIT {
         var repository = new InMemoryWorkflowRepository(); var clock = Clock.systemUTC(); var engine = new WorkflowService(repository, clock);
         var runtime = new RuntimeService(repository, engine, new CronScheduleCalculator(), clock); var metrics = new PrometheusMetrics(repository);
         var auth = new JwtAuthenticator(() -> new JWKSet(key.toPublicJWK()), Set::of, "test", "kram", clock);
-        try (var server = new KramHttpServer(new InetSocketAddress("127.0.0.1", 0), null, false, auth, engine, runtime, repository, metrics, clock)) {
+        try (var server = new KramHttpServer(new InetSocketAddress("127.0.0.1", 0), null, false, auth, engine, runtime, metrics, clock)) {
             server.start(); var base = URI.create("http://127.0.0.1:" + server.port()); var client = HttpClient.newHttpClient();
             String admin = token("operator", "human", "kram:admin"); String reader = token("reader", "human", "workflow:read");
             var definition = new WorkflowDefinition("human", List.of(GraphWorkflowIT.task("review", "human")), 1);

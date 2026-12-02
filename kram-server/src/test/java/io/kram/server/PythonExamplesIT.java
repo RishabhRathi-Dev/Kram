@@ -20,7 +20,7 @@ import io.kram.engine.domain.WorkflowStatus;
 import io.kram.persistence.memory.InMemoryWorkflowRepository;
 import io.kram.security.JwtAuthenticator;
 import io.kram.server.http.KramHttpServer;
-import io.kram.persistence.json.JsonCodec;
+import io.kram.server.json.JsonCodec;
 import io.kram.server.metrics.PrometheusMetrics;
 import io.kram.server.scheduling.CronScheduleCalculator;
 import org.junit.jupiter.api.BeforeAll;
@@ -66,7 +66,7 @@ class PythonExamplesIT {
         var operatorToken = writeToken("operator", "human", "workflow:write workflow:read audit:read");
         var workerToken = writeToken("python-worker", "worker", "worker:register workflow:read task:claim task:act");
         try (var server = new KramHttpServer(new InetSocketAddress("127.0.0.1", 0), null, false,
-                auth, workflows, runtime, repository, new PrometheusMetrics(repository), clock)) {
+                auth, workflows, runtime, new PrometheusMetrics(repository), clock)) {
             server.start();
             String url = "http://127.0.0.1:" + server.port();
             var submitted = run("submit", "examples/python/submit.py", "--url", url,
@@ -129,6 +129,81 @@ class PythonExamplesIT {
         assertEquals("workflow.changed", decoded.path("headers").path("type").asText());
         assertEquals("caf\u00e9", decoded.path("headers").path("source").asText());
         assertEquals(JSON.readTree(payload), decoded.path("payload"));
+    }
+
+    @Test void pythonPreviewsAndPublishesAReviewedMigrationThroughHttp() throws Exception {
+        var repository = new InMemoryWorkflowRepository();
+        var clock = Clock.systemUTC();
+        var workflows = new WorkflowService(repository, clock);
+        var auth = new JwtAuthenticator(() -> new JWKSet(signingKey.toPublicJWK()), Set::of, "test", "kram", clock);
+        var operatorToken = writeToken("designer", "human", "definition:write");
+        var original = new io.kram.engine.domain.WorkflowDefinition("python/migration",
+                List.of(GraphWorkflowIT.task("review", "human")), 1);
+        var instance = workflows.submit(original);
+        var next = new io.kram.engine.domain.WorkflowDefinition(original.name(), original.tasks(), 1, 2, null);
+        var definitionFile = temporary.resolve("next.json");
+        Files.writeString(definitionFile, new JsonCodec().write(next));
+        var planFile = temporary.resolve("migration.json");
+        try (var server = new KramHttpServer(new InetSocketAddress("127.0.0.1", 0), null, false,
+                auth, workflows, null, null, clock)) {
+            server.start();
+            String url = "http://127.0.0.1:" + server.port();
+            var preview = JSON.readTree(run("migration-preview", "examples/python/migrate.py", "--url", url,
+                    "--token-file", operatorToken.toString(), "--definition", definitionFile.toString(), "--plan-out", planFile.toString()));
+            assertTrue(preview.path("migratable").asBoolean());
+            assertEquals(preview.path("migration"), JSON.readTree(Files.readString(planFile)));
+            assertEquals(instance, workflows.get(instance.id()));
+            var result = JSON.readTree(run("migration-publish", "examples/python/migrate.py", "--url", url,
+                    "--token-file", operatorToken.toString(), "--definition", definitionFile.toString(),
+                    "--migration", planFile.toString(), "--publish"));
+            assertTrue(result.path("published").asBoolean());
+            assertEquals(next, workflows.get(instance.id()).definition());
+            assertEquals(2, workflows.history(original.name()).size());
+            assertEquals(new Actor("human", "designer"), workflows.history(original.name()).getLast().actor());
+        }
+    }
+
+    @Test void pythonKeepsOldInstancesAndMigratesAcrossSeveralPublishedRevisions() throws Exception {
+        var repository = new InMemoryWorkflowRepository();
+        var clock = Clock.systemUTC();
+        var workflows = new WorkflowService(repository, clock);
+        var auth = new JwtAuthenticator(() -> new JWKSet(signingKey.toPublicJWK()), Set::of, "test", "kram", clock);
+        var operatorToken = writeToken("designer", "human", "definition:write");
+        var original = new io.kram.engine.domain.WorkflowDefinition("python/long-running",
+                List.of(GraphWorkflowIT.task("review", "human")), 1);
+        var instance = workflows.submit(original);
+        var plan = new io.kram.engine.domain.MigrationPlan(Map.of("review", io.kram.engine.domain.MigrationPlan.Node.keep("review")), null);
+        var planFile = temporary.resolve("route-step.json");
+        Files.writeString(planFile, new JsonCodec().write(plan));
+        try (var server = new KramHttpServer(new InetSocketAddress("127.0.0.1", 0), null, false,
+                auth, workflows, null, null, clock)) {
+            server.start();
+            String url = "http://127.0.0.1:" + server.port();
+            for (int revision : List.of(2, 3)) {
+                var next = new io.kram.engine.domain.WorkflowDefinition(original.name(), original.tasks(), 1, revision, null);
+                var definitionFile = temporary.resolve("definition-" + revision + ".json");
+                Files.writeString(definitionFile, new JsonCodec().write(next));
+                var result = JSON.readTree(run("publish-v" + revision, "examples/python/migrate.py", "--url", url,
+                        "--token-file", operatorToken.toString(), "--definition", definitionFile.toString(),
+                        "--migration", planFile.toString(), "--keep-existing", "--publish"));
+                assertTrue(result.path("published").asBoolean());
+                assertEquals(instance, workflows.get(instance.id()));
+            }
+            var preview = JSON.readTree(run("preview-old", "examples/python/migrate.py", "--url", url,
+                    "--token-file", operatorToken.toString(), "--workflow", instance.id().toString()));
+            assertTrue(preview.path("migratable").asBoolean());
+            assertEquals(1, preview.path("fromRevision").asInt());
+            assertEquals(3, preview.path("toRevision").asInt());
+            assertTrue(preview.path("migration").isNull());
+            var result = JSON.readTree(run("migrate-old", "examples/python/migrate.py", "--url", url,
+                    "--token-file", operatorToken.toString(), "--workflow", instance.id().toString(),
+                    "--target-revision", preview.path("toRevision").asText(),
+                    "--expected-version", preview.path("instances").get(0).path("version").asText(), "--apply"));
+            assertTrue(result.path("migrated").asBoolean());
+            assertEquals(3, workflows.get(instance.id()).definition().revision());
+            assertFalse(workflows.get(instance.id()).terminal());
+            assertEquals(2, workflows.get(instance.id()).auditTrail().stream().filter(event -> event.action().equals("MIGRATED")).count());
+        }
     }
 
     private Path writeToken(String subject, String kind, String scope) throws Exception {

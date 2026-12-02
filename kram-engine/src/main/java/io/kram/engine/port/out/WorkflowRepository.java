@@ -6,6 +6,8 @@ import io.kram.engine.domain.MigrationPlan;
 import io.kram.engine.domain.DefinitionRevision;
 import io.kram.engine.domain.Actor;
 import io.kram.engine.domain.ExecutionLimits;
+import io.kram.engine.domain.MigrationPreview;
+import io.kram.engine.domain.PublicationMode;
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
@@ -26,9 +28,34 @@ public interface WorkflowRepository {
     default Optional<WorkflowDefinition> definition(String name) { return Optional.empty(); }
     default List<DefinitionRevision> history(String name) { return List.of(); }
 
+    /** Read-only, consistent family snapshot; reject a concurrently replaced previous definition. */
+    default MigrationPreview preview(WorkflowDefinition previous, WorkflowDefinition next, MigrationPlan mapping, Actor actor, Instant now) {
+        return preview(previous, next, mapping, PublicationMode.MIGRATE_ALL, actor, now);
+    }
+
+    default MigrationPreview preview(WorkflowDefinition previous, WorkflowDefinition next, MigrationPlan mapping, PublicationMode mode, Actor actor, Instant now) {
+        throw new UnsupportedOperationException("Repository does not support migration preview");
+    }
+
     /** Atomically publish and migrate ALL instances, including concurrent submissions/claims.
      * Validate and compute all snapshots before committing anything. */
     default boolean publish(WorkflowDefinition previous, WorkflowDefinition next, MigrationPlan mapping, Actor actor, Instant now) {
+        return publish(previous, next, mapping, PublicationMode.MIGRATE_ALL, actor, now);
+    }
+
+    /** KEEP_EXISTING registers a successor for new submissions without changing existing state. */
+    default boolean publish(WorkflowDefinition previous, WorkflowDefinition next, MigrationPlan mapping, PublicationMode mode, Actor actor, Instant now) {
         throw new UnsupportedOperationException("Repository does not support atomic definition publication");
+    }
+
+    /** Read a stable instance and history; targetRevision=0 resolves the latest published revision. */
+    default MigrationPreview previewMigration(UUID id, int targetRevision, MigrationPlan direct, Actor actor, Instant now) {
+        throw new UnsupportedOperationException("Repository does not support instance migration preview");
+    }
+
+    /** Atomically migrate to an explicit published revision, fencing stale instance versions.
+     * Null direct uses saved revision mappings. Already at the target with null direct is a no-op. */
+    default Workflow migrate(UUID id, long expectedVersion, int targetRevision, MigrationPlan direct, Actor actor, Instant now) {
+        throw new UnsupportedOperationException("Repository does not support instance migration");
     }
 }

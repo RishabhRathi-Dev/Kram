@@ -3,7 +3,7 @@ package io.kram.server.messaging;
 import io.kram.broker.Message;
 import io.kram.broker.MessagePublisher;
 import io.kram.engine.port.out.RuntimeRepository;
-import io.kram.persistence.json.JsonCodec;
+import io.kram.server.json.JsonCodec;
 import java.time.*;
 import java.util.Map;
 

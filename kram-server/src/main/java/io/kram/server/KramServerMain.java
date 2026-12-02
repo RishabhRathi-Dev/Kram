@@ -45,7 +45,7 @@ public final class KramServerMain {
         var dispatcher = broker.publisher() == null ? null : new OutboxDispatcher(repository, broker.publisher(), Environment.value("KRAM_TOPIC", "kram-workflows"), clock,
                 broker.subscriber() == null ? null : metrics);
         var server = new KramHttpServer(new InetSocketAddress(Environment.value("KRAM_BIND", insecure ? "127.0.0.1" : "0.0.0.0"), Environment.integer("KRAM_PORT", 8443)),
-                insecure ? null : () -> Environment.tls("KRAM_TLS", true), mtls, authentication, workflows, runtime, repository, metrics, clock);
+                insecure ? null : () -> Environment.tls("KRAM_TLS", true), mtls, authentication, workflows, runtime, metrics, clock);
         var host = new RuntimeHost(runtime, dispatcher);
         Runtime.getRuntime().addShutdownHook(new Thread(() -> { server.close(); host.close(); broker.close(); }, "kram-shutdown"));
         server.start(); System.out.println("Kram listening on port " + server.port() + " with PostgreSQL persistence");

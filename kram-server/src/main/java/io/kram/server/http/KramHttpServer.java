@@ -2,13 +2,12 @@ package io.kram.server.http;
 
 import com.sun.net.httpserver.*;
 import io.kram.api.dto.WorkflowSummary;
-import io.kram.engine.application.RuntimeService;
 import io.kram.engine.domain.*;
+import io.kram.engine.port.RepositoryException;
+import io.kram.engine.port.in.RuntimeOperations;
 import io.kram.engine.port.in.WorkflowOperations;
-import io.kram.engine.port.out.RuntimeRepository;
-import io.kram.persistence.json.JsonCodec;
-import io.kram.persistence.postgres.PersistenceException;
 import io.kram.security.*;
+import io.kram.server.json.JsonCodec;
 import io.kram.server.metrics.PrometheusMetrics;
 import javax.net.ssl.SSLContext;
 import java.io.IOException;
@@ -22,7 +21,11 @@ import java.util.function.Supplier;
 
 /** Inbound transport: derives actor identity from JWT/mTLS and invokes engine ports. */
 public final class KramHttpServer implements AutoCloseable {
-    public record PublishRequest(WorkflowDefinition definition, MigrationPlan migration) { }
+    public record PublishRequest(WorkflowDefinition definition, MigrationPlan migration, PublicationMode mode) {
+        public PublishRequest(WorkflowDefinition definition, MigrationPlan migration) { this(definition, migration, PublicationMode.MIGRATE_ALL); }
+        public PublishRequest { if (mode == null) mode = PublicationMode.MIGRATE_ALL; }
+    }
+    public record InstanceMigrationRequest(int targetRevision, Long expectedVersion, MigrationPlan migration) { }
     public record ClaimRequest(long leaseSeconds, long generation) { }
     public record WorkerRequest(Set<String> kinds, Set<String> types, long lifetimeSeconds, long generation) { }
     public record TaskCommand(UUID token, Map<String, String> output, String outcome, String error, long leaseSeconds, long generation) { }
@@ -31,13 +34,13 @@ public final class KramHttpServer implements AutoCloseable {
     private final HttpServer server;
     private final ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor();
     private final Semaphore requests = new Semaphore(256);
-    private final JwtAuthenticator authentication; private final WorkflowOperations workflows; private final RuntimeService runtime;
-    private final RuntimeRepository repository; private final PrometheusMetrics metrics; private final Clock clock; private final boolean mtls;
+    private final JwtAuthenticator authentication; private final WorkflowOperations workflows; private final RuntimeOperations runtime;
+    private final PrometheusMetrics metrics; private final Clock clock; private final boolean mtls;
     private final JsonCodec json = new JsonCodec();
 
     public KramHttpServer(InetSocketAddress address, Supplier<SSLContext> tls, boolean mtls, JwtAuthenticator authentication,
-                          WorkflowOperations workflows, RuntimeService runtime, RuntimeRepository repository, PrometheusMetrics metrics, Clock clock) throws IOException {
-        this.authentication = authentication; this.workflows = workflows; this.runtime = runtime; this.repository = repository;
+                          WorkflowOperations workflows, RuntimeOperations runtime, PrometheusMetrics metrics, Clock clock) throws IOException {
+        this.authentication = authentication; this.workflows = workflows; this.runtime = runtime;
         this.metrics = metrics; this.clock = clock; this.mtls = mtls;
         if (tls == null) {
             if (!address.getAddress().isLoopbackAddress() || mtls) throw new IllegalArgumentException("Plain HTTP is restricted to loopback development");
@@ -69,7 +72,7 @@ public final class KramHttpServer implements AutoCloseable {
                     .map(s -> URLDecoder.decode(s.replace("+", "%2B"), StandardCharsets.UTF_8)).toList();
             String method = exchange.getRequestMethod();
             if (method.equals("GET") && path.equals(List.of("health", "live"))) { send(exchange, 200, Map.of("status", "UP")); return; }
-            if (method.equals("GET") && path.equals(List.of("health", "ready"))) { boolean healthy = repository.healthy(); send(exchange, healthy ? 200 : 503, Map.of("status", healthy ? "UP" : "DOWN")); return; }
+            if (method.equals("GET") && path.equals(List.of("health", "ready"))) { boolean healthy = runtime.healthy(); send(exchange, healthy ? 200 : 503, Map.of("status", healthy ? "UP" : "DOWN")); return; }
             var principal = authentication.authenticate(exchange.getRequestHeaders().getFirst("Authorization"));
             if (mtls) verifyPeer(exchange, principal.actor().id());
             if (method.equals("GET") && path.equals(List.of("metrics"))) {
@@ -82,19 +85,29 @@ public final class KramHttpServer implements AutoCloseable {
                 principal.require("workflow:read"); var parameters = query(exchange.getRequestURI().getRawQuery());
                 var after = parameters.containsKey("after") ? UUID.fromString(parameters.get("after")) : null;
                 int limit = Integer.parseInt(parameters.getOrDefault("limit", "100"));
-                send(exchange, 200, repository.scanActive(after, limit).stream().map(w -> Map.of("id", w.id(), "status", w.status())).toList()); return;
+                send(exchange, 200, runtime.activeWorkflows(after, limit).stream().map(w -> Map.of("id", w.id(), "status", w.status())).toList()); return;
             }
             if (path.size() == 3 && path.getFirst().equals("definitions") && path.get(2).equals("versions")) {
                 if (method.equals("GET")) { principal.require("workflow:read"); send(exchange, 200, workflows.history(path.get(1))); return; }
                 if (method.equals("POST")) {
                     principal.require("definition:write"); var command = body(exchange, PublishRequest.class);
                     if (!path.get(1).equals(command.definition().name())) throw new IllegalArgumentException("Definition name mismatch");
-                    send(exchange, 201, workflows.publish(command.definition(), command.migration(), principal.actor())); return;
+                    send(exchange, 201, workflows.publish(command.definition(), command.migration(), command.mode(), principal.actor())); return;
                 }
             }
-            if (path.getFirst().equals("workflows") && path.size() >= 2) {
+            if (method.equals("POST") && path.size() == 4 && path.getFirst().equals("definitions")
+                    && path.get(2).equals("versions") && path.get(3).equals("preview")) {
+                principal.require("definition:write"); var command = body(exchange, PublishRequest.class);
+                if (!path.get(1).equals(command.definition().name())) throw new IllegalArgumentException("Definition name mismatch");
+                send(exchange, 200, workflows.preview(command.definition(), command.migration(), command.mode(), principal.actor())); return;
+            }
+            if (path.size() >= 2 && path.getFirst().equals("workflows")) {
                 UUID id = UUID.fromString(path.get(1));
                 if (method.equals("GET") && path.size() == 2) { principal.require("workflow:read"); send(exchange, 200, WorkflowSummary.from(workflows.get(id))); return; }
+                if (method.equals("POST") && path.size() == 4 && path.get(2).equals("migration") && path.get(3).equals("preview")) {
+                    principal.require("definition:write"); var command = body(exchange, InstanceMigrationRequest.class);
+                    send(exchange, 200, workflows.previewMigration(id, command.targetRevision(), command.migration(), principal.actor())); return;
+                }
                 if (method.equals("GET") && path.size() == 3 && path.get(2).equals("audit")) {
                     principal.require("audit:read"); var parameters = query(exchange.getRequestURI().getRawQuery());
                     long after = Long.parseLong(parameters.getOrDefault("after", "0")); int limit = Integer.parseInt(parameters.getOrDefault("limit", "100"));
@@ -103,52 +116,36 @@ public final class KramHttpServer implements AutoCloseable {
                 }
                 if (method.equals("POST") && path.size() == 3) {
                     switch (path.get(2)) {
+                        case "migrate" -> {
+                            principal.require("definition:write"); var command = body(exchange, InstanceMigrationRequest.class);
+                            send(exchange, 200, WorkflowSummary.from(workflows.migrate(id, Objects.requireNonNull(command.expectedVersion()),
+                                    command.targetRevision(), command.migration(), principal.actor()))); return;
+                        }
                         case "cancel" -> { principal.require("workflow:write"); send(exchange, 200, WorkflowSummary.from(workflows.cancel(id, principal.actor()))); return; }
                         case "replay" -> { principal.require("workflow:write"); send(exchange, 201, WorkflowSummary.from(workflows.replay(id, principal.actor()))); return; }
                         case "claim" -> {
                             principal.require("task:claim"); var command = body(exchange, ClaimRequest.class); var lease = seconds(command.leaseSeconds());
-                            var assignment = principal.actor().kind().equals("human")
-                                    ? workflows.claim(id, principal.actor(), Set.of("human"), Set.of(), lease)
-                                    : runtime.claimRegistered(id, principal.actor().id(), command.generation(), lease);
+                            var assignment = runtime.claim(id, principal.actor(), command.generation(), lease);
                             if (assignment.isEmpty()) send(exchange, 204, null); else send(exchange, 200, assignment.get()); return;
                         }
                     }
                 }
                 if (method.equals("POST") && path.size() == 5 && path.get(2).equals("tasks")) {
                     principal.require("task:act"); String taskId = path.get(3); var command = body(exchange, TaskCommand.class);
-                    var workflow = workflows.get(id);
-                    if (path.get(4).equals("complete") && workflow.auditTrail().stream().anyMatch(event -> event.action().equals("COMPLETED")
-                            && taskId.equals(event.taskId()) && event.actor().id().equals(principal.actor().id())
-                            && Workflow.receipt(command.token()).equals(event.details().get("receipt")))) { send(exchange, 204, null); return; }
-                    var task = workflow.tasks().get(taskId);
-                    if (task == null) throw new NoSuchElementException("Unknown task");
-                    if (task.lease() == null || !task.lease().workerId().equals(principal.actor().id())
-                            || !task.lease().token().equals(command.token())) throw new AccessDeniedException();
-                    WorkerRegistration worker = null;
-                    if (task.definition().kind().equals("human")) {
-                        if (!principal.actor().kind().equals("human")) throw new AccessDeniedException();
-                    } else worker = runtime.activeWorker(principal.actor().id(), command.generation());
                     switch (path.get(4)) {
-                        case "start" -> workflows.start(id, taskId, command.token());
-                        case "heartbeat" -> {
-                            var duration = seconds(command.leaseSeconds());
-                            if (worker != null) {
-                                var remaining = Duration.between(clock.instant(), worker.expiresAt());
-                                if (duration.compareTo(remaining) > 0) duration = remaining;
-                            }
-                            workflows.heartbeat(id, taskId, command.token(), duration);
-                        }
-                        case "complete" -> workflows.complete(id, taskId, command.token(), command.output() == null ? Map.of() : command.output(), command.outcome() == null ? "default" : command.outcome());
-                        case "fail" -> workflows.fail(id, taskId, command.token(), command.error());
+                        case "start" -> runtime.start(id, taskId, command.token(), principal.actor(), command.generation());
+                        case "heartbeat" -> runtime.heartbeat(id, taskId, command.token(), principal.actor(), command.generation(), seconds(command.leaseSeconds()));
+                        case "complete" -> runtime.complete(id, taskId, command.token(), principal.actor(), command.generation(), command.output() == null ? Map.of() : command.output(), command.outcome() == null ? "default" : command.outcome());
+                        case "fail" -> runtime.fail(id, taskId, command.token(), principal.actor(), command.generation(), command.error());
                         default -> throw new NoSuchElementException("Unknown task operation");
                     }
                     send(exchange, 204, null); return;
                 }
             }
-            if (method.equals("GET") && path.equals(List.of("workers"))) { principal.require("ops:read"); send(exchange, 200, repository.workers(clock.instant())); return; }
+            if (method.equals("GET") && path.equals(List.of("workers"))) { principal.require("ops:read"); send(exchange, 200, runtime.workers()); return; }
             if (method.equals("POST") && path.equals(List.of("workers", "register"))) {
                 principal.require("worker:register"); var command = body(exchange, WorkerRequest.class);
-                if (principal.actor().kind().equals("human") || command.kinds().contains("human")) throw new AccessDeniedException();
+                if (principal.actor().kind().equals("human")) throw new AccessDeniedException();
                 send(exchange, 201, runtime.register(principal.actor().id(), command.kinds(), command.types(), seconds(command.lifetimeSeconds()))); return;
             }
             if (method.equals("POST") && path.equals(List.of("workers", "heartbeat"))) {
@@ -160,7 +157,7 @@ public final class KramHttpServer implements AutoCloseable {
                 send(exchange, 201, runtime.schedule(command.definitionName(), command.cron(), command.zone(), command.at(), principal.actor())); return;
             }
             if (path.size() == 2 && path.getFirst().equals("schedules")) {
-                if (method.equals("GET")) { principal.require("workflow:read"); send(exchange, 200, repository.schedule(UUID.fromString(path.get(1))).orElseThrow()); return; }
+                if (method.equals("GET")) { principal.require("workflow:read"); send(exchange, 200, runtime.getSchedule(UUID.fromString(path.get(1)))); return; }
                 if (method.equals("DELETE")) {
                     principal.require("schedule:write"); var command = body(exchange, VersionRequest.class);
                     send(exchange, 200, runtime.disableSchedule(UUID.fromString(path.get(1)), command.version())); return;
@@ -168,11 +165,11 @@ public final class KramHttpServer implements AutoCloseable {
             }
             send(exchange, 404, Map.of("error", "Unknown endpoint"));
         } catch (AuthenticationException failure) { exchange.getResponseHeaders().set("WWW-Authenticate", "Bearer"); send(exchange, 401, Map.of("error", "Authentication failed")); }
-        catch (AccessDeniedException failure) { send(exchange, 403, Map.of("error", "Access denied")); }
+        catch (AccessDeniedException | TaskAccessDeniedException failure) { send(exchange, 403, Map.of("error", "Access denied")); }
         catch (NoSuchElementException failure) { send(exchange, 404, Map.of("error", "Resource not found")); }
         catch (IllegalArgumentException | NullPointerException failure) { send(exchange, 400, Map.of("error", "Invalid request")); }
         catch (ConcurrentModificationException | IllegalStateException failure) { send(exchange, 409, Map.of("error", "State changed or operation is not valid")); }
-        catch (PersistenceException failure) { send(exchange, 503, Map.of("error", "Database unavailable")); }
+        catch (RepositoryException failure) { send(exchange, 503, Map.of("error", "Database unavailable")); }
         catch (RuntimeException failure) {
             System.getLogger(getClass().getName()).log(System.Logger.Level.ERROR, "HTTP request failed", failure); send(exchange, 500, Map.of("error", "Internal error"));
         } finally { if (acquired) requests.release(); exchange.close(); }
