@@ -7,6 +7,11 @@ import io.kram.engine.port.out.WorkflowRepository;
 import io.zonky.test.db.postgres.embedded.EmbeddedPostgres;
 import org.postgresql.ds.PGSimpleDataSource;
 import org.junit.jupiter.api.*;
+import org.junit.jupiter.api.io.TempDir;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.*;
 import java.util.*;
 import java.util.concurrent.*;
@@ -130,18 +135,21 @@ class PostgresWorkflowRepositoryIT extends WorkflowRepositoryContract {
         assertTrue(repo.acknowledgeOutbox(second.event().id(), second.token(), now.plusSeconds(2)));
     }
 
-    @Test void postgresProcessRestartRetainsLeasesAndRecoversExpiredWork() throws Exception {
-        var directory = java.nio.file.Files.createTempDirectory(java.nio.file.Path.of("target"), "restart-db-").toAbsolutePath();
+    @Test void postgresProcessRestartRetainsLeasesAndRecoversExpiredWork(@TempDir Path tempDirectory) throws Exception {
+        // Use the platform temp directory, like the default embedded PostgreSQL fixture.
+        // Keep the same cluster across both starts, leaving cleanup to JUnit.
+        var directory = tempDirectory.resolve("data");
+        var processLog = tempDirectory.resolve("postgres.log");
         var now = Instant.parse("2026-10-25T00:00:00Z"); UUID id; UUID oldToken; String key;
         var task = new TaskDefinition("a", "echo", Set.of(), Map.of(), Duration.ofMinutes(1), new RetryPolicy(2, Duration.ofSeconds(1), 2, Duration.ofSeconds(2)), 0);
         var definition = new WorkflowDefinition("restart", List.of(task), 1);
-        try (var first = EmbeddedPostgres.builder().setDataDirectory(directory).setCleanDataDirectory(false).setPort(0).start()) {
+        try (var first = startPersistentPostgres(directory, processLog)) {
             var repository = new PostgresWorkflowRepository(first.getPostgresDatabase()); repository.migrateSchema();
             var engine = new WorkflowService(repository, Clock.fixed(now, ZoneOffset.UTC));
             id = engine.submit(definition).id(); var claim = engine.claim(id, "lost", Duration.ofSeconds(2)).orElseThrow();
             oldToken = claim.lease().token(); key = claim.executionKey(); engine.start(id, "a", oldToken);
         }
-        try (var restarted = EmbeddedPostgres.builder().setDataDirectory(directory).setCleanDataDirectory(false).setPort(0).start()) {
+        try (var restarted = startPersistentPostgres(directory, processLog)) {
             var repository = new PostgresWorkflowRepository(restarted.getPostgresDatabase()); repository.migrateSchema();
             var recovery = new WorkflowService(repository, Clock.fixed(now.plusSeconds(2), ZoneOffset.UTC));
             assertEquals(TaskStatus.RETRYING, recovery.tick(id).tasks().get("a").status());
@@ -151,6 +159,23 @@ class PostgresWorkflowRepositoryIT extends WorkflowRepositoryContract {
             assertThrows(LeaseRejectedException.class, () -> worker.complete(id, "a", oldToken, Map.of()));
             worker.start(id, "a", claim.lease().token()); worker.complete(id, "a", claim.lease().token(), Map.of("result", "recovered"));
             assertEquals(WorkflowStatus.COMPLETED, worker.get(id).status()); assertTrue(repository.verifyAudit(id));
+        }
+    }
+
+    private static EmbeddedPostgres startPersistentPostgres(Path directory, Path processLog) throws IOException {
+        try {
+            return EmbeddedPostgres.builder().setDataDirectory(directory).setCleanDataDirectory(false).setPort(0)
+                    .setOutputRedirector(ProcessBuilder.Redirect.appendTo(processLog.toFile())).start();
+        } catch (IOException | RuntimeException failure) {
+            try {
+                if (Files.isRegularFile(processLog)) {
+                    var output = new String(Files.readAllBytes(processLog), StandardCharsets.UTF_8);
+                    failure.addSuppressed(new IOException("PostgreSQL process output:\n" + output));
+                }
+            } catch (IOException logFailure) {
+                failure.addSuppressed(logFailure);
+            }
+            throw failure;
         }
     }
 
