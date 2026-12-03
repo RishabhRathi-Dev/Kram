@@ -94,9 +94,9 @@ database recovery, native launch, and Kubernetes setup.
 
 With the server running, open [Swagger UI](https://localhost:8443/swagger-ui/)
 to browse the API and try requests. Select **Authorize** and paste a bearer JWT
-without the `Bearer` prefix. The [OpenAPI document](https://localhost:8443/openapi.json)
-is also available for client generation. See [Swagger access and authentication](docs/runtime.md#swagger-ui)
-for TLS and local development setup.
+without the `Bearer` prefix. The [checked-in OpenAPI YAML](kram-server/src/main/resources/openapi.yaml)
+is also available from the running server at [`/openapi.yaml`](https://localhost:8443/openapi.yaml).
+See [Swagger access and authentication](docs/runtime.md#swagger-ui) for TLS and local development setup.
 
 ## Python application and event examples
 

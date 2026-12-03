@@ -16,7 +16,7 @@ final class SwaggerDocumentation {
             "/swagger-ui/swagger-initializer.js", new Asset("/swagger-ui/swagger-initializer.js", "text/javascript; charset=utf-8"),
             "/swagger-ui/swagger-ui.css", new Asset(WEBJAR + "swagger-ui.css", "text/css; charset=utf-8"),
             "/swagger-ui/swagger-ui-bundle.js", new Asset(WEBJAR + "swagger-ui-bundle.js", "text/javascript; charset=utf-8"),
-            "/openapi.json", new Asset("/openapi.json", "application/json; charset=utf-8"));
+            "/openapi.yaml", new Asset("/openapi.yaml", "application/yaml"));
 
     private SwaggerDocumentation() { }
 

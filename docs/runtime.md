@@ -103,7 +103,7 @@ Other adapters can register their own kinds through the same engine boundaries.
 Open `https://localhost:8443/swagger-ui/` (also reachable through
 `/swagger-ui.html`) on the running API server. Use your configured host/port;
 explicit loopback HTTP development mode serves the same paths over HTTP.
-`GET /openapi.json` returns the OpenAPI 3.0 document for tooling and client generation.
+Swagger UI loads the OpenAPI 3.0 document from `GET /openapi.yaml`.
 The page and its JavaScript/CSS are bundled with the runtime, so no CDN or internet
 connection is needed to use them.
 
@@ -121,10 +121,16 @@ the TLS handshake still applies to documentation and health endpoints. API calls
 also require the certificate identity to match the JWT subject.
 
 Edit the OpenAPI sources in `docs/openapi/` alongside HTTP routes or transport
-records. Run `python scripts/generate-openapi.py` to regenerate the checked-in
-`kram-server/src/main/resources/openapi.json` served by Swagger UI.
-CI builds and tests the generated contract. On the default branch, the GitHub App
-bot commits only the generated file if it changed and verification passed.
+records. Regenerate the [checked-in YAML](../kram-server/src/main/resources/openapi.yaml)
+with:
+
+```powershell
+python -m pip install -r scripts/requirements-openapi.txt
+python scripts/generate-openapi.py
+```
+
+CI builds and tests the YAML. On the default branch, the GitHub App bot
+commits changes to the generated file after verification passes.
 The publish job uses the repository's `BOT_APP_ID` and `BOT_PRIVATE_KEY` secrets.
 The app must be installed on the repository with write access to Contents.
 

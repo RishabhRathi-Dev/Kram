@@ -2,6 +2,7 @@ package io.kram.server;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.json.JsonMapper;
+import com.fasterxml.jackson.dataformat.yaml.YAMLMapper;
 import com.nimbusds.jose.jwk.JWKSet;
 import io.kram.engine.domain.WorkflowDefinition;
 import io.kram.engine.port.in.RuntimeOperations;
@@ -17,7 +18,6 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
-import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.HashSet;
@@ -28,6 +28,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class SwaggerDocumentationTest {
     private static final JsonMapper JSON = new JsonMapper();
+    private static final YAMLMapper YAML = new YAMLMapper();
     private static final Set<String> HTTP_METHODS = Set.of("get", "post", "put", "delete", "patch", "head", "options", "trace");
 
     @Test void documentationAndBundledAssetsArePublicButApiAuthenticationIsUnchanged() throws Exception {
@@ -50,6 +51,7 @@ class SwaggerDocumentationTest {
                 assertTrue(response.body().contains("swagger-ui.css"));
                 assertTrue(response.body().contains("swagger-ui-bundle.js"));
                 assertTrue(response.body().contains("swagger-initializer.js"));
+                assertTrue(response.body().contains("href=\"/openapi.yaml\""));
                 assertFalse(response.body().contains("https://"), "The UI must not require remotely hosted assets");
             }
             for (var asset : Map.of(
@@ -63,21 +65,21 @@ class SwaggerDocumentationTest {
                 assertFalse(response.body().isBlank(), asset.getKey());
             }
             var initializer = request(client, base, "GET", "/swagger-ui/swagger-initializer.js").body().replaceAll("\\s", "");
-            assertTrue(initializer.contains("/openapi.json"));
+            assertTrue(initializer.contains("url:\"/openapi.yaml\""));
             assertTrue(initializer.contains("validatorUrl:null"), "Do not send the contract to an external validator");
             assertTrue(initializer.contains("persistAuthorization:false"), "Access tokens must not be persisted by the UI");
             assertTrue(initializer.contains("queryConfigEnabled:false"), "URL parameters must not redirect the UI to another contract");
 
-            var specification = request(client, base, "GET", "/openapi.json");
+            var specification = request(client, base, "GET", "/openapi.yaml");
             assertEquals(200, specification.statusCode());
-            assertTrue(specification.headers().firstValue("Content-Type").orElseThrow().startsWith("application/json"));
-            assertEquals(readContract(), JSON.readTree(specification.body()));
+            assertEquals("application/yaml", specification.headers().firstValue("Content-Type").orElseThrow());
+            assertEquals(readContract(), YAML.readTree(specification.body()));
 
-            for (String path : Set.of("/workflows", "/swagger-ui/missing.js", "/swagger-ui/../openapi.json",
-                    "/swagger-ui/%2e%2e/openapi.json", "/swagger-ui/%2e%2e%2fopenapi.json")) {
+            for (String path : Set.of("/workflows", "/swagger-ui/missing.js", "/swagger-ui/../openapi.yaml",
+                    "/swagger-ui/%2e%2e/openapi.yaml", "/swagger-ui/%2e%2e%2fopenapi.yaml")) {
                 assertEquals(401, request(client, base, "GET", path).statusCode(), path);
             }
-            for (String path : Set.of("/openapi.json", "/swagger-ui/", "/swagger-ui/swagger-ui-bundle.js")) {
+            for (String path : Set.of("/openapi.yaml", "/swagger-ui/", "/swagger-ui/swagger-ui-bundle.js")) {
                 assertEquals(401, request(client, base, "POST", path).statusCode(), path);
             }
         }
@@ -170,9 +172,9 @@ class SwaggerDocumentationTest {
     }
 
     private static JsonNode readContract() throws Exception {
-        try (var stream = SwaggerDocumentationTest.class.getResourceAsStream("/openapi.json")) {
-            assertNotNull(stream, "The runtime distribution must contain the OpenAPI contract");
-            return JSON.readTree(new String(stream.readAllBytes(), StandardCharsets.UTF_8));
+        try (var stream = SwaggerDocumentationTest.class.getResourceAsStream("/openapi.yaml")) {
+            assertNotNull(stream, "The runtime distribution must contain the OpenAPI YAML");
+            return YAML.readTree(stream);
         }
     }
 

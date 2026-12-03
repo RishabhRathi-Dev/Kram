@@ -1,5 +1,5 @@
 window.ui = SwaggerUIBundle({
-  url: "/openapi.json",
+  url: "/openapi.yaml",
   dom_id: "#swagger-ui",
   deepLinking: true,
   filter: true,

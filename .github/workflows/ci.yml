@@ -29,12 +29,15 @@ jobs:
       changed: ${{ steps.generate.outputs.changed }}
     steps:
       - uses: actions/checkout@v7
-      - name: Rebuild OpenAPI JSON
+      - name: Install the OpenAPI generator dependency
+        run: python -m pip install -r scripts/requirements-openapi.txt
+      - name: Rebuild OpenAPI YAML
         id: generate
         shell: bash
         run: |
           python scripts/generate-openapi.py
-          if git diff --quiet -- kram-server/src/main/resources/openapi.json; then
+          changes=$(git status --porcelain -- kram-server/src/main/resources/openapi.yaml)
+          if [[ -z "$changes" ]]; then
             echo "changed=false" >> "$GITHUB_OUTPUT"
           else
             echo "changed=true" >> "$GITHUB_OUTPUT"
@@ -43,7 +46,7 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: swagger-openapi
-          path: kram-server/src/main/resources/openapi.json
+          path: kram-server/src/main/resources/openapi.yaml
           if-no-files-found: error
           overwrite: true
           retention-days: 14
@@ -135,7 +138,7 @@ jobs:
           BOT_NAME: ${{ steps.bot.outputs.name }}
           BOT_EMAIL: ${{ steps.bot.outputs.email }}
         run: |
-          spec=kram-server/src/main/resources/openapi.json
+          spec=kram-server/src/main/resources/openapi.yaml
           git add -- "$spec"
           if git diff --cached --quiet -- "$spec"; then
             echo "Swagger contract is already up to date."
