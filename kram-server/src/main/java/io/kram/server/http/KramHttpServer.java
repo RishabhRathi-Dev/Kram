@@ -68,6 +68,7 @@ public final class KramHttpServer implements AutoCloseable {
             exchange.getResponseHeaders().set("Cache-Control", "no-store");
             exchange.getResponseHeaders().set("Connection", "close");
             if (!acquired) { send(exchange, 429, Map.of("error", "Server is busy")); return; }
+            if (SwaggerDocumentation.serve(exchange)) return;
             var path = Arrays.stream(exchange.getRequestURI().getRawPath().split("/")).filter(s -> !s.isEmpty())
                     .map(s -> URLDecoder.decode(s.replace("+", "%2B"), StandardCharsets.UTF_8)).toList();
             String method = exchange.getRequestMethod();

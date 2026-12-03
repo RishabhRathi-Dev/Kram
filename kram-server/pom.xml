@@ -12,6 +12,8 @@
     <artifactId>kram-server</artifactId>
 
     <dependencies>
+        <!-- Served locally by SwaggerDocumentation; keep its resource path in sync. -->
+        <dependency><groupId>org.webjars</groupId><artifactId>swagger-ui</artifactId><version>5.36.0</version><scope>runtime</scope></dependency>
         <dependency><groupId>org.rishabh</groupId><artifactId>kram-broker</artifactId><version>${project.version}</version></dependency>
         <dependency><groupId>com.fasterxml.jackson.core</groupId><artifactId>jackson-databind</artifactId></dependency>
         <dependency><groupId>com.fasterxml.jackson.datatype</groupId><artifactId>jackson-datatype-jsr310</artifactId></dependency>

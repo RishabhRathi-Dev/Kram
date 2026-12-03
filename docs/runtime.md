@@ -98,6 +98,34 @@ Other adapters can register their own kinds through the same engine boundaries.
 
 ## HTTP API
 
+### Swagger UI
+
+Open `https://localhost:8443/swagger-ui/` (also reachable through
+`/swagger-ui.html`) on the running API server. Use your configured host/port;
+explicit loopback HTTP development mode serves the same paths over HTTP.
+`GET /openapi.json` returns the OpenAPI 3.0 document for tooling and client generation.
+The page and its JavaScript/CSS are bundled with the runtime, so no CDN or internet
+connection is needed to use them.
+
+The documentation is public; API requests still enforce their existing scopes.
+Choose **Authorize**, paste your JWT without the `Bearer` prefix, and then use
+**Try it out** on an operation. Tokens are kept only in page memory and cleared
+on refresh. Required scopes, JSON examples, error responses, graph definitions,
+and migration schemas are included. Requests execute against this same server
+and can create or change real workflow state.
+
+Use a browser that trusts the server certificate. For local development, the
+provisioning script does not install its CA into browser/system trust. If
+`KRAM_MTLS=true`, configure a matching client certificate in the browser as well;
+the TLS handshake still applies to documentation and health endpoints. API calls
+also require the certificate identity to match the JWT subject.
+
+The contract lives in `kram-server/src/main/resources/openapi.json`. Update it
+alongside HTTP routes or transport records. The documentation tests check route
+coverage, schema references, examples, bundled assets, and authentication boundaries.
+
+### Endpoints
+
 All stateful endpoints require a bearer JWT, even in loopback HTTP mode. Request
 bodies are JSON and bounded to 1 MiB. Task IDs containing `/` must be percent-encoded
 as one URL segment. Success reports can be retried using their original token.

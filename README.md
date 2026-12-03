@@ -90,6 +90,14 @@ selects `again` or `approve`. [API and runtime instructions](docs/runtime.md)
 describe human claims, worker identities, scheduling, security, rotation, metrics,
 database recovery, native launch, and Kubernetes setup.
 
+## Interactive API documentation
+
+With the server running, open [Swagger UI](https://localhost:8443/swagger-ui/)
+to browse the API and try requests. Select **Authorize** and paste a bearer JWT
+without the `Bearer` prefix. The [OpenAPI document](https://localhost:8443/openapi.json)
+is also available for client generation. See [Swagger access and authentication](docs/runtime.md#swagger-ui)
+for TLS and local development setup.
+
 ## Python application and event examples
 
 The [Python order-processing example](examples/python/README.md) demonstrates an
