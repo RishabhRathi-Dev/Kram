@@ -1,0 +1,1434 @@
+{
+  "securitySchemes": {
+    "bearerAuth": {
+      "type": "http",
+      "scheme": "bearer",
+      "bearerFormat": "JWT",
+      "description": "RS256 access token. Enter the token only; Swagger UI adds the Bearer prefix. Each operation documents its required scope. kram:admin grants every scope."
+    }
+  },
+  "parameters": {
+    "WorkflowId": {
+      "name": "id",
+      "in": "path",
+      "required": true,
+      "description": "Workflow instance UUID.",
+      "schema": {
+        "type": "string",
+        "format": "uuid"
+      }
+    },
+    "DefinitionName": {
+      "name": "name",
+      "in": "path",
+      "required": true,
+      "description": "Definition family name. Must equal definition.name in request bodies.",
+      "schema": {
+        "type": "string",
+        "minLength": 1
+      },
+      "example": "diamond"
+    },
+    "TaskId": {
+      "name": "task",
+      "in": "path",
+      "required": true,
+      "description": "Task ID, including runtime compensation IDs. Percent-encode / as %2F within this one path segment.",
+      "schema": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "ScheduleId": {
+      "name": "id",
+      "in": "path",
+      "required": true,
+      "description": "Schedule UUID.",
+      "schema": {
+        "type": "string",
+        "format": "uuid"
+      }
+    },
+    "PageLimit": {
+      "name": "limit",
+      "in": "query",
+      "schema": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 1000,
+        "default": 100
+      },
+      "description": "Maximum results per page."
+    }
+  },
+  "responses": {
+    "BadRequest": {
+      "description": "Malformed or invalid JSON, parameters, definition, or transition input. JSON bodies are limited to 1 MiB.",
+      "content": {
+        "application/json": {
+          "schema": {
+            "$ref": "#/components/schemas/Error"
+          },
+          "example": {
+            "error": "Invalid request"
+          }
+        }
+      }
+    },
+    "Unauthorized": {
+      "description": "Missing, invalid, expired, or revoked bearer token, or mTLS subject mismatch.",
+      "content": {
+        "application/json": {
+          "schema": {
+            "$ref": "#/components/schemas/Error"
+          },
+          "example": {
+            "error": "Authentication failed"
+          }
+        }
+      },
+      "headers": {
+        "WWW-Authenticate": {
+          "description": "Bearer authentication challenge.",
+          "schema": {
+            "type": "string"
+          },
+          "example": "Bearer"
+        }
+      }
+    },
+    "Forbidden": {
+      "description": "Required scope missing or task ownership/actor access denied.",
+      "content": {
+        "application/json": {
+          "schema": {
+            "$ref": "#/components/schemas/Error"
+          },
+          "example": {
+            "error": "Access denied"
+          }
+        }
+      }
+    },
+    "NotFound": {
+      "description": "Resource or endpoint not found.",
+      "content": {
+        "application/json": {
+          "schema": {
+            "$ref": "#/components/schemas/Error"
+          },
+          "example": {
+            "error": "Resource not found"
+          }
+        }
+      }
+    },
+    "Conflict": {
+      "description": "Stale version/generation/lease, concurrent modification, or operation invalid in current state.",
+      "content": {
+        "application/json": {
+          "schema": {
+            "$ref": "#/components/schemas/Error"
+          },
+          "example": {
+            "error": "State changed or operation is not valid"
+          }
+        }
+      }
+    },
+    "TooManyRequests": {
+      "description": "Server request concurrency limit reached; retry later.",
+      "content": {
+        "application/json": {
+          "schema": {
+            "$ref": "#/components/schemas/Error"
+          },
+          "example": {
+            "error": "Server is busy"
+          }
+        }
+      }
+    },
+    "InternalError": {
+      "description": "Unexpected server failure.",
+      "content": {
+        "application/json": {
+          "schema": {
+            "$ref": "#/components/schemas/Error"
+          },
+          "example": {
+            "error": "Internal error"
+          }
+        }
+      }
+    },
+    "Unavailable": {
+      "description": "Database unavailable.",
+      "content": {
+        "application/json": {
+          "schema": {
+            "$ref": "#/components/schemas/Error"
+          },
+          "example": {
+            "error": "Database unavailable"
+          }
+        }
+      }
+    }
+  },
+  "schemas": {
+    "Error": {
+      "type": "object",
+      "properties": {
+        "error": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "error"
+      ],
+      "additionalProperties": false
+    },
+    "Health": {
+      "type": "object",
+      "properties": {
+        "status": {
+          "type": "string",
+          "enum": [
+            "UP",
+            "DOWN"
+          ]
+        }
+      },
+      "required": [
+        "status"
+      ],
+      "additionalProperties": false
+    },
+    "Duration": {
+      "description": "Java Duration. Requests accept ISO-8601 duration strings (for example PT1M) or numeric seconds, including fractional seconds. Responses serialize as numeric seconds. Task timeouts must be positive; retry delays may be zero.",
+      "oneOf": [
+        {
+          "type": "number",
+          "minimum": 0,
+          "example": 60.0
+        },
+        {
+          "type": "string",
+          "example": "PT1M"
+        }
+      ]
+    },
+    "RetryPolicy": {
+      "type": "object",
+      "properties": {
+        "maxAttempts": {
+          "type": "integer",
+          "format": "int32",
+          "minimum": 1,
+          "description": "Includes the initial attempt.",
+          "example": 3
+        },
+        "initialDelay": {
+          "$ref": "#/components/schemas/Duration"
+        },
+        "multiplier": {
+          "type": "number",
+          "minimum": 1,
+          "example": 2
+        },
+        "maxDelay": {
+          "$ref": "#/components/schemas/Duration"
+        }
+      },
+      "required": [
+        "maxAttempts",
+        "initialDelay",
+        "multiplier",
+        "maxDelay"
+      ],
+      "additionalProperties": false,
+      "description": "Bounded exponential backoff. maxDelay must be at least initialDelay."
+    },
+    "TaskDefinition": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Unique within the definition. The compensate/ prefix is reserved for runtime compensation tasks.",
+          "example": "review"
+        },
+        "type": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Handler type advertised by a worker; for human tasks this identifies the task type.",
+          "example": "echo"
+        },
+        "dependencies": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "uniqueItems": true,
+          "description": "Task IDs that must succeed first. Empty for every task when graph is present."
+        },
+        "input": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "String-valued handler inputs."
+        },
+        "timeout": {
+          "$ref": "#/components/schemas/Duration"
+        },
+        "retryPolicy": {
+          "$ref": "#/components/schemas/RetryPolicy"
+        },
+        "priority": {
+          "type": "integer",
+          "format": "int32",
+          "default": 0,
+          "description": "Higher priority tasks are claimed first among eligible tasks."
+        },
+        "kind": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Adapter kind: human, machine, or a registered custom kind.",
+          "example": "machine"
+        },
+        "compensationType": {
+          "type": "string",
+          "minLength": 1,
+          "nullable": true,
+          "description": "Optional undo handler type for successful visits."
+        }
+      },
+      "required": [
+        "id",
+        "type",
+        "dependencies",
+        "input",
+        "timeout",
+        "retryPolicy",
+        "kind"
+      ],
+      "additionalProperties": false
+    },
+    "GraphEdge": {
+      "type": "object",
+      "properties": {
+        "from": {
+          "type": "string",
+          "minLength": 1
+        },
+        "outcome": {
+          "type": "string",
+          "minLength": 1,
+          "example": "default"
+        },
+        "to": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "from",
+        "outcome",
+        "to"
+      ],
+      "additionalProperties": false
+    },
+    "WorkflowGraph": {
+      "type": "object",
+      "properties": {
+        "entry": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Task ID at which routed execution starts."
+        },
+        "sink": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Terminal task ID; may not have outgoing edges."
+        },
+        "edges": {
+          "type": "array",
+          "items": {
+            "$ref": "#/components/schemas/GraphEdge"
+          },
+          "description": "Named outcome routes. Multiple targets for the same source/outcome form a fork and require a matching join."
+        },
+        "forkJoins": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Maps each fork task ID to its matching join task ID. Supply {} when there are no forks."
+        },
+        "maxVisits": {
+          "type": "integer",
+          "format": "int64",
+          "minimum": 1,
+          "example": 10000,
+          "description": "Bounds routed visits, including loops. Must be explicitly supplied in JSON."
+        }
+      },
+      "required": [
+        "entry",
+        "sink",
+        "edges",
+        "forkJoins",
+        "maxVisits"
+      ],
+      "additionalProperties": false,
+      "nullable": true,
+      "description": "Optional routed graph supporting named outcomes, structured fork/join, and bounded cycles. All nodes must be reachable from entry and have a path to sink. When absent/null, task dependencies define an acyclic DAG."
+    },
+    "WorkflowDefinition": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "example": "diamond"
+        },
+        "tasks": {
+          "type": "array",
+          "items": {
+            "$ref": "#/components/schemas/TaskDefinition"
+          },
+          "minItems": 1
+        },
+        "concurrencyLimit": {
+          "type": "integer",
+          "format": "int32",
+          "minimum": 1,
+          "example": 2
+        },
+        "revision": {
+          "type": "integer",
+          "format": "int32",
+          "minimum": 1,
+          "example": 1,
+          "description": "First submission must use 1. Publication requires the next consecutive revision. Supply this explicitly in HTTP JSON."
+        },
+        "graph": {
+          "$ref": "#/components/schemas/WorkflowGraph"
+        }
+      },
+      "required": [
+        "name",
+        "tasks",
+        "concurrencyLimit",
+        "revision"
+      ],
+      "additionalProperties": false
+    },
+    "WorkflowStatus": {
+      "type": "string",
+      "enum": [
+        "CREATED",
+        "RUNNING",
+        "COMPLETED",
+        "FAILED",
+        "CANCELLED",
+        "COMPENSATING",
+        "COMPENSATED",
+        "COMPENSATION_FAILED"
+      ]
+    },
+    "TaskStatus": {
+      "type": "string",
+      "enum": [
+        "PENDING",
+        "SCHEDULED",
+        "LEASED",
+        "RUNNING",
+        "SUCCESS",
+        "RETRYING",
+        "DEAD_LETTER",
+        "CANCELLED",
+        "SKIPPED"
+      ]
+    },
+    "WorkflowSummary": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "name": {
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/components/schemas/WorkflowStatus"
+        },
+        "definitionVersion": {
+          "type": "integer",
+          "format": "int32",
+          "minimum": 1
+        },
+        "taskStatuses": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/components/schemas/TaskStatus"
+          }
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "status",
+        "definitionVersion",
+        "taskStatuses"
+      ],
+      "additionalProperties": false,
+      "description": "Public summary. Contains neither lease tokens nor audit outputs. For migration concurrency version, use instances[].version from a migration preview."
+    },
+    "ActiveWorkflow": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "status": {
+          "$ref": "#/components/schemas/WorkflowStatus"
+        }
+      },
+      "required": [
+        "id",
+        "status"
+      ],
+      "additionalProperties": false
+    },
+    "Actor": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Authenticated human, worker, or service; internal audit events can use system."
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "kind",
+        "id"
+      ],
+      "additionalProperties": false
+    },
+    "AuditEvent": {
+      "type": "object",
+      "properties": {
+        "sequence": {
+          "type": "integer",
+          "format": "int64",
+          "minimum": 1
+        },
+        "at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "actor": {
+          "$ref": "#/components/schemas/Actor"
+        },
+        "action": {
+          "type": "string"
+        },
+        "taskId": {
+          "type": "string",
+          "nullable": true
+        },
+        "definitionVersion": {
+          "type": "integer",
+          "format": "int32",
+          "minimum": 1
+        },
+        "details": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "sequence",
+        "at",
+        "actor",
+        "action",
+        "taskId",
+        "definitionVersion",
+        "details"
+      ],
+      "additionalProperties": false,
+      "description": "Actor-attributed event. Details may include task outputs; audit:read is required. No lease credentials."
+    },
+    "MigrationNode": {
+      "type": "object",
+      "properties": {
+        "target": {
+          "type": "string",
+          "description": "New task ID, or an empty string to remove the old task."
+        },
+        "reset": {
+          "type": "boolean",
+          "default": false,
+          "description": "Reset execution state and idempotency identity for the mapped node."
+        }
+      },
+      "required": [
+        "target"
+      ],
+      "additionalProperties": false
+    },
+    "MigrationPlan": {
+      "type": "object",
+      "properties": {
+        "nodes": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/components/schemas/MigrationNode"
+          },
+          "description": "Exactly one mapping per previous task ID. Nonempty targets must be unique and exist in the new definition."
+        },
+        "resumeAt": {
+          "type": "string",
+          "nullable": true,
+          "description": "Optional explicit resume task for a routed graph; required when converting a dependency DAG to routed execution."
+        }
+      },
+      "required": [
+        "nodes"
+      ],
+      "additionalProperties": false
+    },
+    "NullableMigrationPlan": {
+      "type": "object",
+      "properties": {
+        "nodes": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/components/schemas/MigrationNode"
+          },
+          "description": "Exactly one mapping per previous task ID. Nonempty targets must be unique and exist in the new definition."
+        },
+        "resumeAt": {
+          "type": "string",
+          "nullable": true,
+          "description": "Optional explicit resume task for a routed graph; required when converting a dependency DAG to routed execution."
+        }
+      },
+      "required": [
+        "nodes"
+      ],
+      "additionalProperties": false,
+      "nullable": true
+    },
+    "PublicationMode": {
+      "type": "string",
+      "enum": [
+        "MIGRATE_ALL",
+        "KEEP_EXISTING",
+        null
+      ],
+      "default": "MIGRATE_ALL",
+      "description": "MIGRATE_ALL atomically migrates all existing instances. KEEP_EXISTING publishes for new submissions and keeps existing instances on their current revisions.",
+      "nullable": true
+    },
+    "PublishRequest": {
+      "type": "object",
+      "properties": {
+        "definition": {
+          "$ref": "#/components/schemas/WorkflowDefinition"
+        },
+        "migration": {
+          "$ref": "#/components/schemas/MigrationPlan"
+        },
+        "mode": {
+          "$ref": "#/components/schemas/PublicationMode"
+        }
+      },
+      "required": [
+        "definition",
+        "migration"
+      ],
+      "additionalProperties": false
+    },
+    "PublicationPreviewRequest": {
+      "type": "object",
+      "properties": {
+        "definition": {
+          "$ref": "#/components/schemas/WorkflowDefinition"
+        },
+        "migration": {
+          "$ref": "#/components/schemas/NullableMigrationPlan"
+        },
+        "mode": {
+          "$ref": "#/components/schemas/PublicationMode"
+        }
+      },
+      "required": [
+        "definition"
+      ],
+      "additionalProperties": false,
+      "description": "When migration is omitted/null, the engine suggests a conservative mapping for review."
+    },
+    "InstanceMigrationPreviewRequest": {
+      "type": "object",
+      "properties": {
+        "targetRevision": {
+          "type": "integer",
+          "format": "int32",
+          "minimum": 0,
+          "default": 0,
+          "description": "Zero or omitted means the latest published revision."
+        },
+        "expectedVersion": {
+          "type": "integer",
+          "format": "int64",
+          "minimum": 0,
+          "nullable": true,
+          "description": "Accepted but unused for a read-only preview."
+        },
+        "migration": {
+          "$ref": "#/components/schemas/NullableMigrationPlan"
+        }
+      },
+      "additionalProperties": false,
+      "description": "Omit migration to apply stored mappings across the revision history; provide one for a direct migration."
+    },
+    "InstanceMigrationRequest": {
+      "type": "object",
+      "properties": {
+        "targetRevision": {
+          "type": "integer",
+          "format": "int32",
+          "minimum": 1,
+          "description": "Explicit published target reviewed in the preview."
+        },
+        "expectedVersion": {
+          "type": "integer",
+          "format": "int64",
+          "minimum": 0,
+          "description": "Copy instances[].version from the migration preview; a stale value returns 409."
+        },
+        "migration": {
+          "$ref": "#/components/schemas/NullableMigrationPlan"
+        }
+      },
+      "required": [
+        "targetRevision",
+        "expectedVersion"
+      ],
+      "additionalProperties": false
+    },
+    "DefinitionRevision": {
+      "type": "object",
+      "properties": {
+        "definition": {
+          "$ref": "#/components/schemas/WorkflowDefinition"
+        },
+        "migration": {
+          "$ref": "#/components/schemas/NullableMigrationPlan"
+        },
+        "actor": {
+          "$ref": "#/components/schemas/Actor"
+        },
+        "at": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "definition",
+        "migration",
+        "actor",
+        "at"
+      ],
+      "additionalProperties": false
+    },
+    "MigrationTaskChange": {
+      "type": "object",
+      "properties": {
+        "source": {
+          "type": "string",
+          "nullable": true
+        },
+        "target": {
+          "type": "string",
+          "nullable": true
+        },
+        "before": {
+          "type": "string",
+          "enum": [
+            "PENDING",
+            "SCHEDULED",
+            "LEASED",
+            "RUNNING",
+            "SUCCESS",
+            "RETRYING",
+            "DEAD_LETTER",
+            "CANCELLED",
+            "SKIPPED",
+            null
+          ],
+          "nullable": true
+        },
+        "after": {
+          "type": "string",
+          "enum": [
+            "PENDING",
+            "SCHEDULED",
+            "LEASED",
+            "RUNNING",
+            "SUCCESS",
+            "RETRYING",
+            "DEAD_LETTER",
+            "CANCELLED",
+            "SKIPPED",
+            null
+          ],
+          "nullable": true
+        },
+        "action": {
+          "type": "string",
+          "enum": [
+            "PRESERVE",
+            "REQUEUE",
+            "RESET",
+            "REMOVE",
+            "ADD"
+          ]
+        },
+        "leaseRevoked": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "source",
+        "target",
+        "before",
+        "after",
+        "action",
+        "leaseRevoked"
+      ],
+      "additionalProperties": false
+    },
+    "MigrationInstancePreview": {
+      "type": "object",
+      "properties": {
+        "workflowId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "version": {
+          "type": "integer",
+          "format": "int64",
+          "minimum": 0
+        },
+        "status": {
+          "$ref": "#/components/schemas/WorkflowStatus"
+        },
+        "resultingStatus": {
+          "type": "string",
+          "enum": [
+            "CREATED",
+            "RUNNING",
+            "COMPLETED",
+            "FAILED",
+            "CANCELLED",
+            "COMPENSATING",
+            "COMPENSATED",
+            "COMPENSATION_FAILED",
+            null
+          ],
+          "nullable": true
+        },
+        "tasks": {
+          "type": "array",
+          "items": {
+            "$ref": "#/components/schemas/MigrationTaskChange"
+          }
+        },
+        "blockers": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "fromRevision": {
+          "type": "integer",
+          "format": "int32",
+          "minimum": 1
+        },
+        "toRevision": {
+          "type": "integer",
+          "format": "int32",
+          "minimum": 1
+        },
+        "appliedRevisions": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 1
+          }
+        }
+      },
+      "required": [
+        "workflowId",
+        "version",
+        "status",
+        "resultingStatus",
+        "tasks",
+        "blockers",
+        "fromRevision",
+        "toRevision",
+        "appliedRevisions"
+      ],
+      "additionalProperties": false
+    },
+    "MigrationPreview": {
+      "type": "object",
+      "properties": {
+        "definitionName": {
+          "type": "string"
+        },
+        "fromRevision": {
+          "type": "integer",
+          "format": "int32",
+          "minimum": 1
+        },
+        "toRevision": {
+          "type": "integer",
+          "format": "int32",
+          "minimum": 1
+        },
+        "migration": {
+          "$ref": "#/components/schemas/NullableMigrationPlan"
+        },
+        "instanceCount": {
+          "type": "integer",
+          "format": "int32",
+          "minimum": 0
+        },
+        "migratable": {
+          "type": "boolean"
+        },
+        "blockers": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "instances": {
+          "type": "array",
+          "items": {
+            "$ref": "#/components/schemas/MigrationInstancePreview"
+          }
+        }
+      },
+      "required": [
+        "definitionName",
+        "fromRevision",
+        "toRevision",
+        "migration",
+        "instanceCount",
+        "migratable",
+        "blockers",
+        "instances"
+      ],
+      "additionalProperties": false,
+      "description": "Advisory impact calculated without changing runtime state. Check both top-level and per-instance blockers. Preview does not reserve state; publication/migration revalidates atomically."
+    },
+    "ClaimRequest": {
+      "type": "object",
+      "properties": {
+        "leaseSeconds": {
+          "type": "integer",
+          "format": "int64",
+          "minimum": 1,
+          "maximum": 604800,
+          "example": 30
+        },
+        "generation": {
+          "type": "integer",
+          "format": "int64",
+          "minimum": 0,
+          "default": 0,
+          "description": "Required live registration generation for nonhuman actors; humans can omit it."
+        }
+      },
+      "required": [
+        "leaseSeconds"
+      ],
+      "additionalProperties": false
+    },
+    "TaskLease": {
+      "type": "object",
+      "properties": {
+        "token": {
+          "type": "string",
+          "format": "uuid",
+          "description": "Private fencing credential; use only as the authenticated lease owner."
+        },
+        "workerId": {
+          "type": "string"
+        },
+        "expiresAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "token",
+        "workerId",
+        "expiresAt"
+      ],
+      "additionalProperties": false
+    },
+    "TaskAssignment": {
+      "type": "object",
+      "properties": {
+        "workflowId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "task": {
+          "$ref": "#/components/schemas/TaskDefinition"
+        },
+        "attempt": {
+          "type": "integer",
+          "format": "int32",
+          "minimum": 1
+        },
+        "lease": {
+          "$ref": "#/components/schemas/TaskLease"
+        },
+        "executionKey": {
+          "type": "string",
+          "description": "Stable across retries. Use workflowId + \"/\" + executionKey as the handler idempotency key."
+        }
+      },
+      "required": [
+        "workflowId",
+        "task",
+        "attempt",
+        "lease",
+        "executionKey"
+      ],
+      "additionalProperties": false
+    },
+    "TaskStartRequest": {
+      "type": "object",
+      "properties": {
+        "token": {
+          "type": "string",
+          "format": "uuid",
+          "description": "Lease token returned by claim."
+        },
+        "output": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "nullable": true,
+          "description": "String-valued result. Omitted/null means {} on complete."
+        },
+        "outcome": {
+          "type": "string",
+          "nullable": true,
+          "default": "default",
+          "description": "Named graph route; omitted/null means default on complete."
+        },
+        "error": {
+          "type": "string",
+          "nullable": true,
+          "description": "Required failure description for fail."
+        },
+        "leaseSeconds": {
+          "type": "integer",
+          "format": "int64",
+          "minimum": 1,
+          "maximum": 604800,
+          "description": "Required by heartbeat; ignored by the other task actions."
+        },
+        "generation": {
+          "type": "integer",
+          "format": "int64",
+          "minimum": 0,
+          "default": 0,
+          "description": "Live worker registration generation for nonhuman tasks. Humans may omit it. Duplicate completion receipts remain valid after membership expires."
+        }
+      },
+      "required": [
+        "token"
+      ],
+      "additionalProperties": false
+    },
+    "TaskHeartbeatRequest": {
+      "type": "object",
+      "properties": {
+        "token": {
+          "type": "string",
+          "format": "uuid",
+          "description": "Lease token returned by claim."
+        },
+        "output": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "nullable": true,
+          "description": "String-valued result. Omitted/null means {} on complete."
+        },
+        "outcome": {
+          "type": "string",
+          "nullable": true,
+          "default": "default",
+          "description": "Named graph route; omitted/null means default on complete."
+        },
+        "error": {
+          "type": "string",
+          "nullable": true,
+          "description": "Required failure description for fail."
+        },
+        "leaseSeconds": {
+          "type": "integer",
+          "format": "int64",
+          "minimum": 1,
+          "maximum": 604800,
+          "description": "Required by heartbeat; ignored by the other task actions."
+        },
+        "generation": {
+          "type": "integer",
+          "format": "int64",
+          "minimum": 0,
+          "default": 0,
+          "description": "Live worker registration generation for nonhuman tasks. Humans may omit it. Duplicate completion receipts remain valid after membership expires."
+        }
+      },
+      "required": [
+        "token",
+        "leaseSeconds"
+      ],
+      "additionalProperties": false
+    },
+    "TaskCompleteRequest": {
+      "type": "object",
+      "properties": {
+        "token": {
+          "type": "string",
+          "format": "uuid",
+          "description": "Lease token returned by claim."
+        },
+        "output": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "nullable": true,
+          "description": "String-valued result. Omitted/null means {} on complete."
+        },
+        "outcome": {
+          "type": "string",
+          "nullable": true,
+          "default": "default",
+          "description": "Named graph route; omitted/null means default on complete."
+        },
+        "error": {
+          "type": "string",
+          "nullable": true,
+          "description": "Required failure description for fail."
+        },
+        "leaseSeconds": {
+          "type": "integer",
+          "format": "int64",
+          "minimum": 1,
+          "maximum": 604800,
+          "description": "Required by heartbeat; ignored by the other task actions."
+        },
+        "generation": {
+          "type": "integer",
+          "format": "int64",
+          "minimum": 0,
+          "default": 0,
+          "description": "Live worker registration generation for nonhuman tasks. Humans may omit it. Duplicate completion receipts remain valid after membership expires."
+        }
+      },
+      "required": [
+        "token"
+      ],
+      "additionalProperties": false
+    },
+    "TaskFailRequest": {
+      "type": "object",
+      "properties": {
+        "token": {
+          "type": "string",
+          "format": "uuid",
+          "description": "Lease token returned by claim."
+        },
+        "output": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "nullable": true,
+          "description": "String-valued result. Omitted/null means {} on complete."
+        },
+        "outcome": {
+          "type": "string",
+          "nullable": true,
+          "default": "default",
+          "description": "Named graph route; omitted/null means default on complete."
+        },
+        "error": {
+          "type": "string",
+          "description": "Failure description."
+        },
+        "leaseSeconds": {
+          "type": "integer",
+          "format": "int64",
+          "minimum": 1,
+          "maximum": 604800,
+          "description": "Required by heartbeat; ignored by the other task actions."
+        },
+        "generation": {
+          "type": "integer",
+          "format": "int64",
+          "minimum": 0,
+          "default": 0,
+          "description": "Live worker registration generation for nonhuman tasks. Humans may omit it. Duplicate completion receipts remain valid after membership expires."
+        }
+      },
+      "required": [
+        "token",
+        "error"
+      ],
+      "additionalProperties": false
+    },
+    "WorkerRegistration": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "kinds": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "uniqueItems": true,
+          "minItems": 1
+        },
+        "types": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "uniqueItems": true
+        },
+        "expiresAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "generation": {
+          "type": "integer",
+          "format": "int64",
+          "minimum": 1
+        }
+      },
+      "required": [
+        "id",
+        "kinds",
+        "types",
+        "expiresAt",
+        "generation"
+      ],
+      "additionalProperties": false
+    },
+    "WorkerRegisterRequest": {
+      "type": "object",
+      "properties": {
+        "kinds": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "uniqueItems": true,
+          "minItems": 1,
+          "description": "Nonhuman adapter kinds, for example machine. Cannot include human."
+        },
+        "types": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "uniqueItems": true,
+          "description": "Advertised handler types; an empty set accepts any type."
+        },
+        "lifetimeSeconds": {
+          "type": "integer",
+          "format": "int64",
+          "minimum": 1,
+          "maximum": 604800,
+          "example": 60
+        },
+        "generation": {
+          "type": "integer",
+          "format": "int64",
+          "minimum": 1,
+          "description": "Required by heartbeat; registration always allocates a new generation and ignores this field."
+        }
+      },
+      "required": [
+        "kinds",
+        "types",
+        "lifetimeSeconds"
+      ],
+      "additionalProperties": false
+    },
+    "WorkerHeartbeatRequest": {
+      "type": "object",
+      "properties": {
+        "kinds": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "uniqueItems": true,
+          "minItems": 1,
+          "description": "Nonhuman adapter kinds, for example machine. Cannot include human."
+        },
+        "types": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "uniqueItems": true,
+          "description": "Advertised handler types; an empty set accepts any type."
+        },
+        "lifetimeSeconds": {
+          "type": "integer",
+          "format": "int64",
+          "minimum": 1,
+          "maximum": 604800,
+          "example": 60
+        },
+        "generation": {
+          "type": "integer",
+          "format": "int64",
+          "minimum": 1,
+          "description": "Required by heartbeat; registration always allocates a new generation and ignores this field."
+        }
+      },
+      "required": [
+        "generation",
+        "lifetimeSeconds"
+      ],
+      "additionalProperties": false
+    },
+    "ScheduleRequest": {
+      "type": "object",
+      "properties": {
+        "definitionName": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Already registered definition family.",
+          "example": "diamond"
+        },
+        "cron": {
+          "type": "string",
+          "nullable": true,
+          "example": "0 9 * * 1-5",
+          "description": "Five-field UNIX cron. Omitted/null creates a one-shot schedule and requires at."
+        },
+        "zone": {
+          "type": "string",
+          "minLength": 1,
+          "example": "Asia/Kolkata",
+          "description": "IANA zone ID; required for both recurring and one-shot schedules."
+        },
+        "at": {
+          "type": "string",
+          "format": "date-time",
+          "nullable": true,
+          "description": "Required one-shot firing time; optionally sets the first recurring firing."
+        }
+      },
+      "required": [
+        "definitionName",
+        "zone"
+      ],
+      "additionalProperties": false
+    },
+    "WorkflowSchedule": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "definitionName": {
+          "type": "string"
+        },
+        "cron": {
+          "type": "string",
+          "nullable": true
+        },
+        "zone": {
+          "type": "string"
+        },
+        "nextAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "actor": {
+          "$ref": "#/components/schemas/Actor"
+        },
+        "version": {
+          "type": "integer",
+          "format": "int64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "id",
+        "definitionName",
+        "cron",
+        "zone",
+        "nextAt",
+        "enabled",
+        "actor",
+        "version"
+      ],
+      "additionalProperties": false
+    },
+    "VersionRequest": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "type": "integer",
+          "format": "int64",
+          "minimum": 0,
+          "description": "Current schedule version from GET /schedules/{id}."
+        }
+      },
+      "required": [
+        "version"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

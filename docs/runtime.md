@@ -120,9 +120,13 @@ provisioning script does not install its CA into browser/system trust. If
 the TLS handshake still applies to documentation and health endpoints. API calls
 also require the certificate identity to match the JWT subject.
 
-The contract lives in `kram-server/src/main/resources/openapi.json`. Update it
-alongside HTTP routes or transport records. The documentation tests check route
-coverage, schema references, examples, bundled assets, and authentication boundaries.
+Edit the OpenAPI sources in `docs/openapi/` alongside HTTP routes or transport
+records. Run `python scripts/generate-openapi.py` to regenerate the checked-in
+`kram-server/src/main/resources/openapi.json` served by Swagger UI.
+CI builds and tests the generated contract. On the default branch, the GitHub App
+bot commits only the generated file if it changed and verification passed.
+The publish job uses the repository's `BOT_APP_ID` and `BOT_PRIVATE_KEY` secrets.
+The app must be installed on the repository with write access to Contents.
 
 ### Endpoints
 

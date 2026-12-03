@@ -1,0 +1,1959 @@
+{
+  "/workflows": {
+    "post": {
+      "tags": [
+        "Workflows"
+      ],
+      "summary": "Submit and start a workflow",
+      "description": "Creates a new instance and registers its definition on first submission. First revision must be 1; subsequent submissions must match the current published definition. This endpoint starts execution; it is not a draft save. Required scope: `workflow:write` (or `kram:admin`).",
+      "operationId": "submitWorkflow",
+      "x-required-scope": "workflow:write",
+      "requestBody": {
+        "required": true,
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/WorkflowDefinition"
+            },
+            "examples": {
+              "dependencyDag": {
+                "summary": "Parallel dependency DAG",
+                "value": {
+                  "name": "diamond",
+                  "revision": 1,
+                  "concurrencyLimit": 2,
+                  "tasks": [
+                    {
+                      "id": "validate",
+                      "type": "echo",
+                      "dependencies": [],
+                      "input": {
+                        "message": "validate"
+                      },
+                      "timeout": "PT1M",
+                      "retryPolicy": {
+                        "maxAttempts": 3,
+                        "initialDelay": "PT1S",
+                        "multiplier": 2,
+                        "maxDelay": "PT30S"
+                      },
+                      "priority": 0,
+                      "kind": "machine",
+                      "compensationType": null
+                    },
+                    {
+                      "id": "a",
+                      "type": "echo",
+                      "dependencies": [
+                        "validate"
+                      ],
+                      "input": {
+                        "message": "a"
+                      },
+                      "timeout": "PT1M",
+                      "retryPolicy": {
+                        "maxAttempts": 3,
+                        "initialDelay": "PT1S",
+                        "multiplier": 2,
+                        "maxDelay": "PT30S"
+                      },
+                      "priority": 0,
+                      "kind": "machine",
+                      "compensationType": null
+                    },
+                    {
+                      "id": "b",
+                      "type": "echo",
+                      "dependencies": [
+                        "validate"
+                      ],
+                      "input": {
+                        "message": "b"
+                      },
+                      "timeout": "PT1M",
+                      "retryPolicy": {
+                        "maxAttempts": 3,
+                        "initialDelay": "PT1S",
+                        "multiplier": 2,
+                        "maxDelay": "PT30S"
+                      },
+                      "priority": 0,
+                      "kind": "machine",
+                      "compensationType": null
+                    },
+                    {
+                      "id": "finish",
+                      "type": "echo",
+                      "dependencies": [
+                        "a",
+                        "b"
+                      ],
+                      "input": {
+                        "message": "finish"
+                      },
+                      "timeout": "PT1M",
+                      "retryPolicy": {
+                        "maxAttempts": 3,
+                        "initialDelay": "PT1S",
+                        "multiplier": 2,
+                        "maxDelay": "PT30S"
+                      },
+                      "priority": 0,
+                      "kind": "machine",
+                      "compensationType": null
+                    }
+                  ],
+                  "graph": null
+                }
+              },
+              "routedLoop": {
+                "summary": "Fork/join with human approval and a bounded loop",
+                "value": {
+                  "name": "parallel-loop",
+                  "revision": 1,
+                  "concurrencyLimit": 4,
+                  "tasks": [
+                    {
+                      "id": "fork",
+                      "type": "echo",
+                      "dependencies": [],
+                      "input": {
+                        "message": "fork"
+                      },
+                      "timeout": "PT1M",
+                      "retryPolicy": {
+                        "maxAttempts": 3,
+                        "initialDelay": "PT1S",
+                        "multiplier": 2,
+                        "maxDelay": "PT30S"
+                      },
+                      "priority": 0,
+                      "kind": "machine",
+                      "compensationType": null
+                    },
+                    {
+                      "id": "a",
+                      "type": "echo",
+                      "dependencies": [],
+                      "input": {
+                        "message": "a"
+                      },
+                      "timeout": "PT1M",
+                      "retryPolicy": {
+                        "maxAttempts": 3,
+                        "initialDelay": "PT1S",
+                        "multiplier": 2,
+                        "maxDelay": "PT30S"
+                      },
+                      "priority": 0,
+                      "kind": "machine",
+                      "compensationType": null
+                    },
+                    {
+                      "id": "b",
+                      "type": "echo",
+                      "dependencies": [],
+                      "input": {
+                        "message": "b"
+                      },
+                      "timeout": "PT1M",
+                      "retryPolicy": {
+                        "maxAttempts": 3,
+                        "initialDelay": "PT1S",
+                        "multiplier": 2,
+                        "maxDelay": "PT30S"
+                      },
+                      "priority": 0,
+                      "kind": "machine",
+                      "compensationType": null
+                    },
+                    {
+                      "id": "review",
+                      "type": "echo",
+                      "dependencies": [],
+                      "input": {
+                        "message": "review"
+                      },
+                      "timeout": "PT24H",
+                      "retryPolicy": {
+                        "maxAttempts": 3,
+                        "initialDelay": "PT1S",
+                        "multiplier": 2,
+                        "maxDelay": "PT30S"
+                      },
+                      "priority": 0,
+                      "kind": "human",
+                      "compensationType": null
+                    },
+                    {
+                      "id": "finish",
+                      "type": "echo",
+                      "dependencies": [],
+                      "input": {
+                        "message": "finish"
+                      },
+                      "timeout": "PT1M",
+                      "retryPolicy": {
+                        "maxAttempts": 3,
+                        "initialDelay": "PT1S",
+                        "multiplier": 2,
+                        "maxDelay": "PT30S"
+                      },
+                      "priority": 0,
+                      "kind": "machine",
+                      "compensationType": null
+                    }
+                  ],
+                  "graph": {
+                    "entry": "fork",
+                    "sink": "finish",
+                    "edges": [
+                      {
+                        "from": "fork",
+                        "outcome": "default",
+                        "to": "a"
+                      },
+                      {
+                        "from": "fork",
+                        "outcome": "default",
+                        "to": "b"
+                      },
+                      {
+                        "from": "a",
+                        "outcome": "default",
+                        "to": "review"
+                      },
+                      {
+                        "from": "b",
+                        "outcome": "default",
+                        "to": "review"
+                      },
+                      {
+                        "from": "review",
+                        "outcome": "again",
+                        "to": "fork"
+                      },
+                      {
+                        "from": "review",
+                        "outcome": "approve",
+                        "to": "finish"
+                      }
+                    ],
+                    "forkJoins": {
+                      "fork": "review"
+                    },
+                    "maxVisits": 10000
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "responses": {
+        "201": {
+          "description": "Successful response.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WorkflowSummary"
+              }
+            }
+          }
+        },
+        "400": {
+          "$ref": "#/components/responses/BadRequest"
+        },
+        "401": {
+          "$ref": "#/components/responses/Unauthorized"
+        },
+        "403": {
+          "$ref": "#/components/responses/Forbidden"
+        },
+        "404": {
+          "$ref": "#/components/responses/NotFound"
+        },
+        "409": {
+          "$ref": "#/components/responses/Conflict"
+        },
+        "429": {
+          "$ref": "#/components/responses/TooManyRequests"
+        },
+        "500": {
+          "$ref": "#/components/responses/InternalError"
+        },
+        "503": {
+          "$ref": "#/components/responses/Unavailable"
+        }
+      }
+    },
+    "get": {
+      "tags": [
+        "Workflows"
+      ],
+      "summary": "List active workflow instances",
+      "description": "Keyset pagination over active instances only. Use the last returned id as after for the next page; an empty page ends the scan. Required scope: `workflow:read` (or `kram:admin`).",
+      "operationId": "listActiveWorkflows",
+      "x-required-scope": "workflow:read",
+      "parameters": [
+        {
+          "name": "after",
+          "in": "query",
+          "description": "Exclusive UUID cursor.",
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        },
+        {
+          "$ref": "#/components/parameters/PageLimit"
+        }
+      ],
+      "responses": {
+        "200": {
+          "description": "Successful response.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/ActiveWorkflow"
+                }
+              }
+            }
+          }
+        },
+        "400": {
+          "$ref": "#/components/responses/BadRequest"
+        },
+        "401": {
+          "$ref": "#/components/responses/Unauthorized"
+        },
+        "403": {
+          "$ref": "#/components/responses/Forbidden"
+        },
+        "404": {
+          "$ref": "#/components/responses/NotFound"
+        },
+        "409": {
+          "$ref": "#/components/responses/Conflict"
+        },
+        "429": {
+          "$ref": "#/components/responses/TooManyRequests"
+        },
+        "500": {
+          "$ref": "#/components/responses/InternalError"
+        },
+        "503": {
+          "$ref": "#/components/responses/Unavailable"
+        }
+      }
+    }
+  },
+  "/workflows/{id}": {
+    "get": {
+      "tags": [
+        "Workflows"
+      ],
+      "summary": "Get workflow status",
+      "description": "Returns task statuses and the definition revision without credentials or audit outputs. Required scope: `workflow:read` (or `kram:admin`).",
+      "operationId": "getWorkflow",
+      "x-required-scope": "workflow:read",
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/WorkflowId"
+        }
+      ],
+      "responses": {
+        "200": {
+          "description": "Successful response.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WorkflowSummary"
+              }
+            }
+          }
+        },
+        "400": {
+          "$ref": "#/components/responses/BadRequest"
+        },
+        "401": {
+          "$ref": "#/components/responses/Unauthorized"
+        },
+        "403": {
+          "$ref": "#/components/responses/Forbidden"
+        },
+        "404": {
+          "$ref": "#/components/responses/NotFound"
+        },
+        "409": {
+          "$ref": "#/components/responses/Conflict"
+        },
+        "429": {
+          "$ref": "#/components/responses/TooManyRequests"
+        },
+        "500": {
+          "$ref": "#/components/responses/InternalError"
+        },
+        "503": {
+          "$ref": "#/components/responses/Unavailable"
+        }
+      }
+    }
+  },
+  "/workflows/{id}/audit": {
+    "get": {
+      "tags": [
+        "Workflows"
+      ],
+      "summary": "Read workflow audit events",
+      "description": "Events are ordered by sequence. Use the last returned sequence as after; an empty page ends the current history. Required scope: `audit:read` (or `kram:admin`).",
+      "operationId": "getWorkflowAudit",
+      "x-required-scope": "audit:read",
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/WorkflowId"
+        },
+        {
+          "name": "after",
+          "in": "query",
+          "description": "Exclusive event sequence cursor.",
+          "schema": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "default": 0
+          }
+        },
+        {
+          "$ref": "#/components/parameters/PageLimit"
+        }
+      ],
+      "responses": {
+        "200": {
+          "description": "Successful response.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/AuditEvent"
+                }
+              }
+            }
+          }
+        },
+        "400": {
+          "$ref": "#/components/responses/BadRequest"
+        },
+        "401": {
+          "$ref": "#/components/responses/Unauthorized"
+        },
+        "403": {
+          "$ref": "#/components/responses/Forbidden"
+        },
+        "404": {
+          "$ref": "#/components/responses/NotFound"
+        },
+        "409": {
+          "$ref": "#/components/responses/Conflict"
+        },
+        "429": {
+          "$ref": "#/components/responses/TooManyRequests"
+        },
+        "500": {
+          "$ref": "#/components/responses/InternalError"
+        },
+        "503": {
+          "$ref": "#/components/responses/Unavailable"
+        }
+      }
+    }
+  },
+  "/workflows/{id}/cancel": {
+    "post": {
+      "tags": [
+        "Workflows"
+      ],
+      "summary": "Cancel unfinished workflow execution",
+      "description": "Fences unfinished work. Cancellation does not automatically undo external side effects. Required scope: `workflow:write` (or `kram:admin`).",
+      "operationId": "cancelWorkflow",
+      "x-required-scope": "workflow:write",
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/WorkflowId"
+        }
+      ],
+      "responses": {
+        "200": {
+          "description": "Successful response.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WorkflowSummary"
+              }
+            }
+          }
+        },
+        "400": {
+          "$ref": "#/components/responses/BadRequest"
+        },
+        "401": {
+          "$ref": "#/components/responses/Unauthorized"
+        },
+        "403": {
+          "$ref": "#/components/responses/Forbidden"
+        },
+        "404": {
+          "$ref": "#/components/responses/NotFound"
+        },
+        "409": {
+          "$ref": "#/components/responses/Conflict"
+        },
+        "429": {
+          "$ref": "#/components/responses/TooManyRequests"
+        },
+        "500": {
+          "$ref": "#/components/responses/InternalError"
+        },
+        "503": {
+          "$ref": "#/components/responses/Unavailable"
+        }
+      }
+    }
+  },
+  "/workflows/{id}/replay": {
+    "post": {
+      "tags": [
+        "Workflows"
+      ],
+      "summary": "Replay a terminal workflow",
+      "description": "Creates a new instance using the latest published definition with new execution identities and audit lineage. The original must be terminal. External side effects can run again. Required scope: `workflow:write` (or `kram:admin`).",
+      "operationId": "replayWorkflow",
+      "x-required-scope": "workflow:write",
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/WorkflowId"
+        }
+      ],
+      "responses": {
+        "201": {
+          "description": "Successful response.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WorkflowSummary"
+              }
+            }
+          }
+        },
+        "400": {
+          "$ref": "#/components/responses/BadRequest"
+        },
+        "401": {
+          "$ref": "#/components/responses/Unauthorized"
+        },
+        "403": {
+          "$ref": "#/components/responses/Forbidden"
+        },
+        "404": {
+          "$ref": "#/components/responses/NotFound"
+        },
+        "409": {
+          "$ref": "#/components/responses/Conflict"
+        },
+        "429": {
+          "$ref": "#/components/responses/TooManyRequests"
+        },
+        "500": {
+          "$ref": "#/components/responses/InternalError"
+        },
+        "503": {
+          "$ref": "#/components/responses/Unavailable"
+        }
+      }
+    }
+  },
+  "/definitions/{name}/versions": {
+    "get": {
+      "tags": [
+        "Definitions"
+      ],
+      "summary": "Read definition revision history",
+      "description": "Returns immutable definitions and their saved migration plans, publication actors, and times. Initial revision has no migration plan. Required scope: `workflow:read` (or `kram:admin`).",
+      "operationId": "listDefinitionVersions",
+      "x-required-scope": "workflow:read",
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/DefinitionName"
+        }
+      ],
+      "responses": {
+        "200": {
+          "description": "Successful response.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/DefinitionRevision"
+                }
+              }
+            }
+          }
+        },
+        "400": {
+          "$ref": "#/components/responses/BadRequest"
+        },
+        "401": {
+          "$ref": "#/components/responses/Unauthorized"
+        },
+        "403": {
+          "$ref": "#/components/responses/Forbidden"
+        },
+        "404": {
+          "$ref": "#/components/responses/NotFound"
+        },
+        "409": {
+          "$ref": "#/components/responses/Conflict"
+        },
+        "429": {
+          "$ref": "#/components/responses/TooManyRequests"
+        },
+        "500": {
+          "$ref": "#/components/responses/InternalError"
+        },
+        "503": {
+          "$ref": "#/components/responses/Unavailable"
+        }
+      }
+    },
+    "post": {
+      "tags": [
+        "Definitions"
+      ],
+      "summary": "Publish the next definition revision",
+      "description": "Requires an existing definition and a complete migration mapping, including when KEEP_EXISTING is selected. MIGRATE_ALL (default) atomically migrates all instances; KEEP_EXISTING leaves them on their existing revisions. Preview before publication; all constraints are rechecked when publishing. Required scope: `definition:write` (or `kram:admin`).",
+      "operationId": "publishDefinitionVersion",
+      "x-required-scope": "definition:write",
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/DefinitionName"
+        }
+      ],
+      "requestBody": {
+        "required": true,
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/PublishRequest"
+            },
+            "examples": {
+              "keepExisting": {
+                "summary": "Publish diamond revision 2 after submitting revision 1",
+                "value": {
+                  "definition": {
+                    "name": "diamond",
+                    "revision": 2,
+                    "concurrencyLimit": 2,
+                    "tasks": [
+                      {
+                        "id": "validate",
+                        "type": "echo",
+                        "dependencies": [],
+                        "input": {
+                          "message": "validate revision 2"
+                        },
+                        "timeout": "PT1M",
+                        "retryPolicy": {
+                          "maxAttempts": 3,
+                          "initialDelay": "PT1S",
+                          "multiplier": 2,
+                          "maxDelay": "PT30S"
+                        },
+                        "priority": 0,
+                        "kind": "machine",
+                        "compensationType": null
+                      },
+                      {
+                        "id": "a",
+                        "type": "echo",
+                        "dependencies": [
+                          "validate"
+                        ],
+                        "input": {
+                          "message": "a"
+                        },
+                        "timeout": "PT1M",
+                        "retryPolicy": {
+                          "maxAttempts": 3,
+                          "initialDelay": "PT1S",
+                          "multiplier": 2,
+                          "maxDelay": "PT30S"
+                        },
+                        "priority": 0,
+                        "kind": "machine",
+                        "compensationType": null
+                      },
+                      {
+                        "id": "b",
+                        "type": "echo",
+                        "dependencies": [
+                          "validate"
+                        ],
+                        "input": {
+                          "message": "b"
+                        },
+                        "timeout": "PT1M",
+                        "retryPolicy": {
+                          "maxAttempts": 3,
+                          "initialDelay": "PT1S",
+                          "multiplier": 2,
+                          "maxDelay": "PT30S"
+                        },
+                        "priority": 0,
+                        "kind": "machine",
+                        "compensationType": null
+                      },
+                      {
+                        "id": "finish",
+                        "type": "echo",
+                        "dependencies": [
+                          "a",
+                          "b"
+                        ],
+                        "input": {
+                          "message": "finish"
+                        },
+                        "timeout": "PT1M",
+                        "retryPolicy": {
+                          "maxAttempts": 3,
+                          "initialDelay": "PT1S",
+                          "multiplier": 2,
+                          "maxDelay": "PT30S"
+                        },
+                        "priority": 0,
+                        "kind": "machine",
+                        "compensationType": null
+                      }
+                    ],
+                    "graph": null
+                  },
+                  "migration": {
+                    "nodes": {
+                      "validate": {
+                        "target": "validate",
+                        "reset": true
+                      },
+                      "a": {
+                        "target": "a",
+                        "reset": false
+                      },
+                      "b": {
+                        "target": "b",
+                        "reset": false
+                      },
+                      "finish": {
+                        "target": "finish",
+                        "reset": false
+                      }
+                    },
+                    "resumeAt": null
+                  },
+                  "mode": "KEEP_EXISTING"
+                }
+              }
+            }
+          }
+        }
+      },
+      "responses": {
+        "201": {
+          "description": "Successful response.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WorkflowDefinition"
+              }
+            }
+          }
+        },
+        "400": {
+          "$ref": "#/components/responses/BadRequest"
+        },
+        "401": {
+          "$ref": "#/components/responses/Unauthorized"
+        },
+        "403": {
+          "$ref": "#/components/responses/Forbidden"
+        },
+        "404": {
+          "$ref": "#/components/responses/NotFound"
+        },
+        "409": {
+          "$ref": "#/components/responses/Conflict"
+        },
+        "429": {
+          "$ref": "#/components/responses/TooManyRequests"
+        },
+        "500": {
+          "$ref": "#/components/responses/InternalError"
+        },
+        "503": {
+          "$ref": "#/components/responses/Unavailable"
+        }
+      }
+    }
+  },
+  "/definitions/{name}/versions/preview": {
+    "post": {
+      "tags": [
+        "Definitions"
+      ],
+      "summary": "Preview publication and migration impact",
+      "description": "Read-only preview. Omit migration to receive a suggested mapping. Inspect blockers, resulting statuses, task changes, and lease revocations before publishing. KEEP_EXISTING previews publication without migrating instances. Required scope: `definition:write` (or `kram:admin`).",
+      "operationId": "previewDefinitionVersion",
+      "x-required-scope": "definition:write",
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/DefinitionName"
+        }
+      ],
+      "requestBody": {
+        "required": true,
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/PublicationPreviewRequest"
+            },
+            "examples": {
+              "suggestMapping": {
+                "summary": "Suggest a mapping for diamond revision 2",
+                "value": {
+                  "definition": {
+                    "name": "diamond",
+                    "revision": 2,
+                    "concurrencyLimit": 2,
+                    "tasks": [
+                      {
+                        "id": "validate",
+                        "type": "echo",
+                        "dependencies": [],
+                        "input": {
+                          "message": "validate revision 2"
+                        },
+                        "timeout": "PT1M",
+                        "retryPolicy": {
+                          "maxAttempts": 3,
+                          "initialDelay": "PT1S",
+                          "multiplier": 2,
+                          "maxDelay": "PT30S"
+                        },
+                        "priority": 0,
+                        "kind": "machine",
+                        "compensationType": null
+                      },
+                      {
+                        "id": "a",
+                        "type": "echo",
+                        "dependencies": [
+                          "validate"
+                        ],
+                        "input": {
+                          "message": "a"
+                        },
+                        "timeout": "PT1M",
+                        "retryPolicy": {
+                          "maxAttempts": 3,
+                          "initialDelay": "PT1S",
+                          "multiplier": 2,
+                          "maxDelay": "PT30S"
+                        },
+                        "priority": 0,
+                        "kind": "machine",
+                        "compensationType": null
+                      },
+                      {
+                        "id": "b",
+                        "type": "echo",
+                        "dependencies": [
+                          "validate"
+                        ],
+                        "input": {
+                          "message": "b"
+                        },
+                        "timeout": "PT1M",
+                        "retryPolicy": {
+                          "maxAttempts": 3,
+                          "initialDelay": "PT1S",
+                          "multiplier": 2,
+                          "maxDelay": "PT30S"
+                        },
+                        "priority": 0,
+                        "kind": "machine",
+                        "compensationType": null
+                      },
+                      {
+                        "id": "finish",
+                        "type": "echo",
+                        "dependencies": [
+                          "a",
+                          "b"
+                        ],
+                        "input": {
+                          "message": "finish"
+                        },
+                        "timeout": "PT1M",
+                        "retryPolicy": {
+                          "maxAttempts": 3,
+                          "initialDelay": "PT1S",
+                          "multiplier": 2,
+                          "maxDelay": "PT30S"
+                        },
+                        "priority": 0,
+                        "kind": "machine",
+                        "compensationType": null
+                      }
+                    ],
+                    "graph": null
+                  },
+                  "mode": "KEEP_EXISTING"
+                }
+              }
+            }
+          }
+        }
+      },
+      "responses": {
+        "200": {
+          "description": "Successful response.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MigrationPreview"
+              }
+            }
+          }
+        },
+        "400": {
+          "$ref": "#/components/responses/BadRequest"
+        },
+        "401": {
+          "$ref": "#/components/responses/Unauthorized"
+        },
+        "403": {
+          "$ref": "#/components/responses/Forbidden"
+        },
+        "404": {
+          "$ref": "#/components/responses/NotFound"
+        },
+        "409": {
+          "$ref": "#/components/responses/Conflict"
+        },
+        "429": {
+          "$ref": "#/components/responses/TooManyRequests"
+        },
+        "500": {
+          "$ref": "#/components/responses/InternalError"
+        },
+        "503": {
+          "$ref": "#/components/responses/Unavailable"
+        }
+      }
+    }
+  },
+  "/workflows/{id}/migration/preview": {
+    "post": {
+      "tags": [
+        "Migrations"
+      ],
+      "summary": "Preview migration of one instance",
+      "description": "Omit targetRevision or use zero for latest. Omit migration to follow the stored mappings across revisions. Copy toRevision and instances[].version into the migration command. Terminal instances remain terminal. Required scope: `definition:write` (or `kram:admin`).",
+      "operationId": "previewWorkflowMigration",
+      "x-required-scope": "definition:write",
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/WorkflowId"
+        }
+      ],
+      "requestBody": {
+        "required": true,
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/InstanceMigrationPreviewRequest"
+            },
+            "examples": {
+              "latest": {
+                "summary": "Preview the latest published revision using stored mappings",
+                "value": {}
+              }
+            }
+          }
+        }
+      },
+      "responses": {
+        "200": {
+          "description": "Successful response.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MigrationPreview"
+              }
+            }
+          }
+        },
+        "400": {
+          "$ref": "#/components/responses/BadRequest"
+        },
+        "401": {
+          "$ref": "#/components/responses/Unauthorized"
+        },
+        "403": {
+          "$ref": "#/components/responses/Forbidden"
+        },
+        "404": {
+          "$ref": "#/components/responses/NotFound"
+        },
+        "409": {
+          "$ref": "#/components/responses/Conflict"
+        },
+        "429": {
+          "$ref": "#/components/responses/TooManyRequests"
+        },
+        "500": {
+          "$ref": "#/components/responses/InternalError"
+        },
+        "503": {
+          "$ref": "#/components/responses/Unavailable"
+        }
+      }
+    }
+  },
+  "/workflows/{id}/migrate": {
+    "post": {
+      "tags": [
+        "Migrations"
+      ],
+      "summary": "Migrate one workflow instance",
+      "description": "Atomically migrates to the explicit reviewed published target. Omit migration to apply stored mappings across revisions. expectedVersion must match the preview; otherwise returns 409. Refresh the preview when state changes. Required scope: `definition:write` (or `kram:admin`).",
+      "operationId": "migrateWorkflow",
+      "x-required-scope": "definition:write",
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/WorkflowId"
+        }
+      ],
+      "requestBody": {
+        "required": true,
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/InstanceMigrationRequest"
+            },
+            "examples": {
+              "reviewedMigration": {
+                "summary": "Replace with toRevision and instances[].version from preview",
+                "value": {
+                  "targetRevision": 2,
+                  "expectedVersion": 0
+                }
+              }
+            }
+          }
+        }
+      },
+      "responses": {
+        "200": {
+          "description": "Successful response.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WorkflowSummary"
+              }
+            }
+          }
+        },
+        "400": {
+          "$ref": "#/components/responses/BadRequest"
+        },
+        "401": {
+          "$ref": "#/components/responses/Unauthorized"
+        },
+        "403": {
+          "$ref": "#/components/responses/Forbidden"
+        },
+        "404": {
+          "$ref": "#/components/responses/NotFound"
+        },
+        "409": {
+          "$ref": "#/components/responses/Conflict"
+        },
+        "429": {
+          "$ref": "#/components/responses/TooManyRequests"
+        },
+        "500": {
+          "$ref": "#/components/responses/InternalError"
+        },
+        "503": {
+          "$ref": "#/components/responses/Unavailable"
+        }
+      }
+    }
+  },
+  "/workflows/{id}/claim": {
+    "post": {
+      "tags": [
+        "Tasks"
+      ],
+      "summary": "Claim the next eligible task",
+      "description": "Human actors claim human tasks without worker registration. Nonhuman actors must provide their current registration generation. Lease duration for workers is bounded by remaining membership. 204 means no eligible task or available capacity. Required scope: `task:claim` (or `kram:admin`).",
+      "operationId": "claimTask",
+      "x-required-scope": "task:claim",
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/WorkflowId"
+        }
+      ],
+      "requestBody": {
+        "required": true,
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ClaimRequest"
+            },
+            "examples": {
+              "human": {
+                "summary": "Human claim",
+                "value": {
+                  "leaseSeconds": 3600
+                }
+              },
+              "worker": {
+                "summary": "Worker claim using its current generation",
+                "value": {
+                  "leaseSeconds": 30,
+                  "generation": 1
+                }
+              }
+            }
+          }
+        }
+      },
+      "responses": {
+        "200": {
+          "description": "Successful response.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TaskAssignment"
+              }
+            }
+          }
+        },
+        "400": {
+          "$ref": "#/components/responses/BadRequest"
+        },
+        "401": {
+          "$ref": "#/components/responses/Unauthorized"
+        },
+        "403": {
+          "$ref": "#/components/responses/Forbidden"
+        },
+        "404": {
+          "$ref": "#/components/responses/NotFound"
+        },
+        "409": {
+          "$ref": "#/components/responses/Conflict"
+        },
+        "429": {
+          "$ref": "#/components/responses/TooManyRequests"
+        },
+        "500": {
+          "$ref": "#/components/responses/InternalError"
+        },
+        "503": {
+          "$ref": "#/components/responses/Unavailable"
+        },
+        "204": {
+          "description": "No eligible assignment; empty response body."
+        }
+      }
+    }
+  },
+  "/workflows/{id}/tasks/{task}/start": {
+    "post": {
+      "tags": [
+        "Tasks"
+      ],
+      "summary": "Start a claimed task",
+      "description": "Must be called before completing the task. All actions require the authenticated lease owner; replace the example token with the claim token. Humans can omit generation. Required scope: `task:act` (or `kram:admin`).",
+      "operationId": "startTask",
+      "x-required-scope": "task:act",
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/WorkflowId"
+        },
+        {
+          "$ref": "#/components/parameters/TaskId"
+        }
+      ],
+      "requestBody": {
+        "required": true,
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/TaskStartRequest"
+            },
+            "examples": {
+              "command": {
+                "summary": "Use the current claim token and worker generation",
+                "value": {
+                  "token": "00000000-0000-0000-0000-000000000001",
+                  "generation": 1
+                }
+              }
+            }
+          }
+        }
+      },
+      "responses": {
+        "204": {
+          "description": "Successful command; no response body."
+        },
+        "400": {
+          "$ref": "#/components/responses/BadRequest"
+        },
+        "401": {
+          "$ref": "#/components/responses/Unauthorized"
+        },
+        "403": {
+          "$ref": "#/components/responses/Forbidden"
+        },
+        "404": {
+          "$ref": "#/components/responses/NotFound"
+        },
+        "409": {
+          "$ref": "#/components/responses/Conflict"
+        },
+        "429": {
+          "$ref": "#/components/responses/TooManyRequests"
+        },
+        "500": {
+          "$ref": "#/components/responses/InternalError"
+        },
+        "503": {
+          "$ref": "#/components/responses/Unavailable"
+        }
+      }
+    }
+  },
+  "/workflows/{id}/tasks/{task}/heartbeat": {
+    "post": {
+      "tags": [
+        "Tasks"
+      ],
+      "summary": "Renew a task lease",
+      "description": "Worker leases are bounded by remaining worker membership. Renewal does not extend the independent execution timeout. All actions require the authenticated lease owner; replace the example token with the claim token. Humans can omit generation. Required scope: `task:act` (or `kram:admin`).",
+      "operationId": "heartbeatTask",
+      "x-required-scope": "task:act",
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/WorkflowId"
+        },
+        {
+          "$ref": "#/components/parameters/TaskId"
+        }
+      ],
+      "requestBody": {
+        "required": true,
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/TaskHeartbeatRequest"
+            },
+            "examples": {
+              "command": {
+                "summary": "Use the current claim token and worker generation",
+                "value": {
+                  "token": "00000000-0000-0000-0000-000000000001",
+                  "generation": 1,
+                  "leaseSeconds": 30
+                }
+              }
+            }
+          }
+        }
+      },
+      "responses": {
+        "204": {
+          "description": "Successful command; no response body."
+        },
+        "400": {
+          "$ref": "#/components/responses/BadRequest"
+        },
+        "401": {
+          "$ref": "#/components/responses/Unauthorized"
+        },
+        "403": {
+          "$ref": "#/components/responses/Forbidden"
+        },
+        "404": {
+          "$ref": "#/components/responses/NotFound"
+        },
+        "409": {
+          "$ref": "#/components/responses/Conflict"
+        },
+        "429": {
+          "$ref": "#/components/responses/TooManyRequests"
+        },
+        "500": {
+          "$ref": "#/components/responses/InternalError"
+        },
+        "503": {
+          "$ref": "#/components/responses/Unavailable"
+        }
+      }
+    }
+  },
+  "/workflows/{id}/tasks/{task}/complete": {
+    "post": {
+      "tags": [
+        "Tasks"
+      ],
+      "summary": "Complete a running task",
+      "description": "Outputs are string values. Named outcomes choose graph routes. Duplicate completion can be retried with the original token and actor, including after worker membership expires. All actions require the authenticated lease owner; replace the example token with the claim token. Humans can omit generation. Required scope: `task:act` (or `kram:admin`).",
+      "operationId": "completeTask",
+      "x-required-scope": "task:act",
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/WorkflowId"
+        },
+        {
+          "$ref": "#/components/parameters/TaskId"
+        }
+      ],
+      "requestBody": {
+        "required": true,
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/TaskCompleteRequest"
+            },
+            "examples": {
+              "command": {
+                "summary": "Use the current claim token and worker generation",
+                "value": {
+                  "token": "00000000-0000-0000-0000-000000000001",
+                  "generation": 1,
+                  "output": {
+                    "result": "ok"
+                  },
+                  "outcome": "default"
+                }
+              }
+            }
+          }
+        }
+      },
+      "responses": {
+        "204": {
+          "description": "Successful command; no response body."
+        },
+        "400": {
+          "$ref": "#/components/responses/BadRequest"
+        },
+        "401": {
+          "$ref": "#/components/responses/Unauthorized"
+        },
+        "403": {
+          "$ref": "#/components/responses/Forbidden"
+        },
+        "404": {
+          "$ref": "#/components/responses/NotFound"
+        },
+        "409": {
+          "$ref": "#/components/responses/Conflict"
+        },
+        "429": {
+          "$ref": "#/components/responses/TooManyRequests"
+        },
+        "500": {
+          "$ref": "#/components/responses/InternalError"
+        },
+        "503": {
+          "$ref": "#/components/responses/Unavailable"
+        }
+      }
+    }
+  },
+  "/workflows/{id}/tasks/{task}/fail": {
+    "post": {
+      "tags": [
+        "Tasks"
+      ],
+      "summary": "Report task failure",
+      "description": "Applies retry/dead-letter and compensation policy. Supply a failure description. All actions require the authenticated lease owner; replace the example token with the claim token. Humans can omit generation. Required scope: `task:act` (or `kram:admin`).",
+      "operationId": "failTask",
+      "x-required-scope": "task:act",
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/WorkflowId"
+        },
+        {
+          "$ref": "#/components/parameters/TaskId"
+        }
+      ],
+      "requestBody": {
+        "required": true,
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/TaskFailRequest"
+            },
+            "examples": {
+              "command": {
+                "summary": "Use the current claim token and worker generation",
+                "value": {
+                  "token": "00000000-0000-0000-0000-000000000001",
+                  "generation": 1,
+                  "error": "Handler failed"
+                }
+              }
+            }
+          }
+        }
+      },
+      "responses": {
+        "204": {
+          "description": "Successful command; no response body."
+        },
+        "400": {
+          "$ref": "#/components/responses/BadRequest"
+        },
+        "401": {
+          "$ref": "#/components/responses/Unauthorized"
+        },
+        "403": {
+          "$ref": "#/components/responses/Forbidden"
+        },
+        "404": {
+          "$ref": "#/components/responses/NotFound"
+        },
+        "409": {
+          "$ref": "#/components/responses/Conflict"
+        },
+        "429": {
+          "$ref": "#/components/responses/TooManyRequests"
+        },
+        "500": {
+          "$ref": "#/components/responses/InternalError"
+        },
+        "503": {
+          "$ref": "#/components/responses/Unavailable"
+        }
+      }
+    }
+  },
+  "/workers": {
+    "get": {
+      "tags": [
+        "Workers"
+      ],
+      "summary": "List unexpired workers",
+      "description": "Returns current worker membership and advertised task capabilities. Required scope: `ops:read` (or `kram:admin`).",
+      "operationId": "listWorkers",
+      "x-required-scope": "ops:read",
+      "responses": {
+        "200": {
+          "description": "Successful response.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/WorkerRegistration"
+                }
+              }
+            }
+          }
+        },
+        "400": {
+          "$ref": "#/components/responses/BadRequest"
+        },
+        "401": {
+          "$ref": "#/components/responses/Unauthorized"
+        },
+        "403": {
+          "$ref": "#/components/responses/Forbidden"
+        },
+        "404": {
+          "$ref": "#/components/responses/NotFound"
+        },
+        "409": {
+          "$ref": "#/components/responses/Conflict"
+        },
+        "429": {
+          "$ref": "#/components/responses/TooManyRequests"
+        },
+        "500": {
+          "$ref": "#/components/responses/InternalError"
+        },
+        "503": {
+          "$ref": "#/components/responses/Unavailable"
+        }
+      }
+    }
+  },
+  "/workers/register": {
+    "post": {
+      "tags": [
+        "Workers"
+      ],
+      "summary": "Register worker capabilities",
+      "description": "Worker ID comes from JWT subject. Human actors cannot register; kinds cannot contain human. Re-registration increments generation and fences the old process. Give every concurrent worker a unique identity. Required scope: `worker:register` (or `kram:admin`).",
+      "operationId": "registerWorker",
+      "x-required-scope": "worker:register",
+      "requestBody": {
+        "required": true,
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/WorkerRegisterRequest"
+            },
+            "examples": {
+              "machine": {
+                "summary": "Register an echo worker",
+                "value": {
+                  "kinds": [
+                    "machine"
+                  ],
+                  "types": [
+                    "echo"
+                  ],
+                  "lifetimeSeconds": 60
+                }
+              }
+            }
+          }
+        }
+      },
+      "responses": {
+        "201": {
+          "description": "Successful response.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WorkerRegistration"
+              }
+            }
+          }
+        },
+        "400": {
+          "$ref": "#/components/responses/BadRequest"
+        },
+        "401": {
+          "$ref": "#/components/responses/Unauthorized"
+        },
+        "403": {
+          "$ref": "#/components/responses/Forbidden"
+        },
+        "404": {
+          "$ref": "#/components/responses/NotFound"
+        },
+        "409": {
+          "$ref": "#/components/responses/Conflict"
+        },
+        "429": {
+          "$ref": "#/components/responses/TooManyRequests"
+        },
+        "500": {
+          "$ref": "#/components/responses/InternalError"
+        },
+        "503": {
+          "$ref": "#/components/responses/Unavailable"
+        }
+      }
+    }
+  },
+  "/workers/heartbeat": {
+    "post": {
+      "tags": [
+        "Workers"
+      ],
+      "summary": "Renew worker membership",
+      "description": "Requires the current unexpired generation for the authenticated JWT subject. Does not re-register or change capabilities. Required scope: `worker:register` (or `kram:admin`).",
+      "operationId": "heartbeatWorker",
+      "x-required-scope": "worker:register",
+      "requestBody": {
+        "required": true,
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/WorkerHeartbeatRequest"
+            },
+            "examples": {
+              "renew": {
+                "summary": "Use generation from registration",
+                "value": {
+                  "generation": 1,
+                  "lifetimeSeconds": 60
+                }
+              }
+            }
+          }
+        }
+      },
+      "responses": {
+        "200": {
+          "description": "Successful response.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WorkerRegistration"
+              }
+            }
+          }
+        },
+        "400": {
+          "$ref": "#/components/responses/BadRequest"
+        },
+        "401": {
+          "$ref": "#/components/responses/Unauthorized"
+        },
+        "403": {
+          "$ref": "#/components/responses/Forbidden"
+        },
+        "404": {
+          "$ref": "#/components/responses/NotFound"
+        },
+        "409": {
+          "$ref": "#/components/responses/Conflict"
+        },
+        "429": {
+          "$ref": "#/components/responses/TooManyRequests"
+        },
+        "500": {
+          "$ref": "#/components/responses/InternalError"
+        },
+        "503": {
+          "$ref": "#/components/responses/Unavailable"
+        }
+      }
+    }
+  },
+  "/schedules": {
+    "post": {
+      "tags": [
+        "Schedules"
+      ],
+      "summary": "Create a one-shot or recurring schedule",
+      "description": "Definition must already be registered. Each firing uses its latest revision. Omit/null cron requires at; recurring schedules use five-field UNIX cron and zone. Missed firings catch up durably. Required scope: `schedule:write` (or `kram:admin`).",
+      "operationId": "createSchedule",
+      "x-required-scope": "schedule:write",
+      "requestBody": {
+        "required": true,
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ScheduleRequest"
+            },
+            "examples": {
+              "weekdays": {
+                "summary": "Weekdays at 09:00 Kolkata time",
+                "value": {
+                  "definitionName": "diamond",
+                  "cron": "0 9 * * 1-5",
+                  "zone": "Asia/Kolkata"
+                }
+              },
+              "oneShot": {
+                "summary": "One-shot; replace at with the desired future instant",
+                "value": {
+                  "definitionName": "diamond",
+                  "zone": "UTC",
+                  "at": "2030-01-01T09:00:00Z"
+                }
+              }
+            }
+          }
+        }
+      },
+      "responses": {
+        "201": {
+          "description": "Successful response.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WorkflowSchedule"
+              }
+            }
+          }
+        },
+        "400": {
+          "$ref": "#/components/responses/BadRequest"
+        },
+        "401": {
+          "$ref": "#/components/responses/Unauthorized"
+        },
+        "403": {
+          "$ref": "#/components/responses/Forbidden"
+        },
+        "404": {
+          "$ref": "#/components/responses/NotFound"
+        },
+        "409": {
+          "$ref": "#/components/responses/Conflict"
+        },
+        "429": {
+          "$ref": "#/components/responses/TooManyRequests"
+        },
+        "500": {
+          "$ref": "#/components/responses/InternalError"
+        },
+        "503": {
+          "$ref": "#/components/responses/Unavailable"
+        }
+      }
+    }
+  },
+  "/schedules/{id}": {
+    "get": {
+      "tags": [
+        "Schedules"
+      ],
+      "summary": "Read schedule state",
+      "description": "Includes current version, enabled state, and next firing time. Required scope: `workflow:read` (or `kram:admin`).",
+      "operationId": "getSchedule",
+      "x-required-scope": "workflow:read",
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/ScheduleId"
+        }
+      ],
+      "responses": {
+        "200": {
+          "description": "Successful response.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WorkflowSchedule"
+              }
+            }
+          }
+        },
+        "400": {
+          "$ref": "#/components/responses/BadRequest"
+        },
+        "401": {
+          "$ref": "#/components/responses/Unauthorized"
+        },
+        "403": {
+          "$ref": "#/components/responses/Forbidden"
+        },
+        "404": {
+          "$ref": "#/components/responses/NotFound"
+        },
+        "409": {
+          "$ref": "#/components/responses/Conflict"
+        },
+        "429": {
+          "$ref": "#/components/responses/TooManyRequests"
+        },
+        "500": {
+          "$ref": "#/components/responses/InternalError"
+        },
+        "503": {
+          "$ref": "#/components/responses/Unavailable"
+        }
+      }
+    },
+    "delete": {
+      "tags": [
+        "Schedules"
+      ],
+      "summary": "Disable a schedule",
+      "description": "Requires a JSON body containing the current version. Disables future firings and increments the version; does not delete history or cancel existing workflow instances. A stale version returns 409. Required scope: `schedule:write` (or `kram:admin`).",
+      "operationId": "disableSchedule",
+      "x-required-scope": "schedule:write",
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/ScheduleId"
+        }
+      ],
+      "requestBody": {
+        "required": true,
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/VersionRequest"
+            },
+            "examples": {
+              "currentVersion": {
+                "summary": "Replace with the version from GET schedule",
+                "value": {
+                  "version": 0
+                }
+              }
+            }
+          }
+        }
+      },
+      "responses": {
+        "200": {
+          "description": "Successful response.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WorkflowSchedule"
+              }
+            }
+          }
+        },
+        "400": {
+          "$ref": "#/components/responses/BadRequest"
+        },
+        "401": {
+          "$ref": "#/components/responses/Unauthorized"
+        },
+        "403": {
+          "$ref": "#/components/responses/Forbidden"
+        },
+        "404": {
+          "$ref": "#/components/responses/NotFound"
+        },
+        "409": {
+          "$ref": "#/components/responses/Conflict"
+        },
+        "429": {
+          "$ref": "#/components/responses/TooManyRequests"
+        },
+        "500": {
+          "$ref": "#/components/responses/InternalError"
+        },
+        "503": {
+          "$ref": "#/components/responses/Unavailable"
+        }
+      }
+    }
+  },
+  "/metrics": {
+    "get": {
+      "tags": [
+        "Operations"
+      ],
+      "summary": "Read Prometheus metrics",
+      "description": "Process counters/duration summaries and durable runtime gauges. Scrape each server independently. Required scope: `ops:read` (or `kram:admin`).",
+      "operationId": "getMetrics",
+      "x-required-scope": "ops:read",
+      "responses": {
+        "200": {
+          "description": "Prometheus exposition format.",
+          "content": {
+            "text/plain": {
+              "schema": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "400": {
+          "$ref": "#/components/responses/BadRequest"
+        },
+        "401": {
+          "$ref": "#/components/responses/Unauthorized"
+        },
+        "403": {
+          "$ref": "#/components/responses/Forbidden"
+        },
+        "404": {
+          "$ref": "#/components/responses/NotFound"
+        },
+        "409": {
+          "$ref": "#/components/responses/Conflict"
+        },
+        "429": {
+          "$ref": "#/components/responses/TooManyRequests"
+        },
+        "500": {
+          "$ref": "#/components/responses/InternalError"
+        },
+        "503": {
+          "$ref": "#/components/responses/Unavailable"
+        }
+      }
+    }
+  },
+  "/health/live": {
+    "get": {
+      "tags": [
+        "Operations"
+      ],
+      "summary": "Check process liveness",
+      "description": "No JWT required. If mTLS is enabled, a trusted client certificate is still required at TLS handshake.",
+      "operationId": "getLiveness",
+      "security": [],
+      "responses": {
+        "200": {
+          "description": "Successful response.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Health"
+              }
+            }
+          }
+        },
+        "429": {
+          "$ref": "#/components/responses/TooManyRequests"
+        },
+        "500": {
+          "$ref": "#/components/responses/InternalError"
+        }
+      }
+    }
+  },
+  "/health/ready": {
+    "get": {
+      "tags": [
+        "Operations"
+      ],
+      "summary": "Check database readiness",
+      "description": "No JWT required. Returns UP when the database is available, otherwise DOWN with 503. If mTLS is enabled, a trusted client certificate is still required at TLS handshake.",
+      "operationId": "getReadiness",
+      "security": [],
+      "responses": {
+        "200": {
+          "description": "Successful response.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Health"
+              }
+            }
+          }
+        },
+        "429": {
+          "$ref": "#/components/responses/TooManyRequests"
+        },
+        "500": {
+          "$ref": "#/components/responses/InternalError"
+        },
+        "503": {
+          "description": "Database readiness failed.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Health"
+              },
+              "example": {
+                "status": "DOWN"
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
