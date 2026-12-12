@@ -141,6 +141,28 @@ also register revision 1 on first submission. Publication and submission use the
 same family lock. Starting a run after publication must submit the exact current
 definition; the designer retains the server's published response for that action.
 
+### Catalog and shared drafts
+
+`GET /definitions?after=<name>&limit=100` lists current definitions in name
+order; `GET /definitions/{name}` reads the current immutable definition.
+These operations require `workflow:read`. Encode names as URL path segments.
+
+Shared drafts require `definition:write` for both reads and writes. Use
+`POST /drafts` with `{"name":"Review draft","definition":{...},"editor":{...}}`.
+The definition may be incomplete; validation/publication are separate operations.
+Editor metadata contains positions and viewport and never changes released data.
+The response has `id`, `version` (initially zero), `actor`, and `updatedAt`.
+`GET /drafts?after=<uuid>&limit=100` and `GET /drafts/{id}` reload this state.
+`PUT /drafts/{id}` accepts the same body plus `expectedVersion` and increments
+the version atomically. `DELETE /drafts/{id}?version=<reviewed-version>` deletes
+only the reviewed version. Stale updates/deletes return HTTP 409; reload and
+reconcile your edits before retrying. Drafts are shared among authorized authors.
+
+Startup verifies every applied migration checksum and atomically applies pending
+migrations. V1 remains byte-for-byte unchanged; V2 introduces the draft table.
+Unknown schema versions and checksum changes stop startup. Back up the database
+before upgrading the deployed runtime.
+
 ### Swagger UI
 
 Open `https://localhost:8443/swagger-ui/` (also reachable through

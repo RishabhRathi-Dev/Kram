@@ -550,6 +550,49 @@ paths:
           $ref: '#/components/responses/InternalError'
         '503':
           $ref: '#/components/responses/Unavailable'
+    get:
+      tags:
+      - Definitions
+      operationId: listDefinitions
+      summary: List current published definitions in name order
+      description: 'List current published definitions in name order. Required scope: workflow:read.'
+      x-required-scope: workflow:read
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/WorkflowDefinition'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+      parameters:
+      - name: after
+        in: query
+        description: Exclusive cursor from the last returned item.
+        schema:
+          type: string
+      - name: limit
+        in: query
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 1000
+          default: 100
   /definitions/validate:
     post:
       tags:
@@ -1604,6 +1647,235 @@ paths:
                 $ref: '#/components/schemas/Health'
               example:
                 status: DOWN
+  /definitions/{name}:
+    get:
+      tags:
+      - Definitions
+      operationId: getDefinition
+      summary: Read the current published definition
+      description: 'Read the current published definition. Required scope: workflow:read.'
+      x-required-scope: workflow:read
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkflowDefinition'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+      parameters:
+      - name: name
+        in: path
+        required: true
+        schema:
+          type: string
+  /drafts:
+    get:
+      tags:
+      - Definitions
+      operationId: listDrafts
+      summary: List shared authoring drafts in UUID order
+      description: 'List shared authoring drafts in UUID order. Required scope: definition:write.'
+      x-required-scope: definition:write
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/WorkflowDraft'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+      parameters:
+      - name: after
+        in: query
+        description: Exclusive cursor from the last returned item.
+        schema:
+          type: string
+          format: uuid
+      - name: limit
+        in: query
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 1000
+          default: 100
+    post:
+      tags:
+      - Definitions
+      operationId: createDraft
+      summary: Create an unpublished draft with independent version zero
+      description: 'Create an unpublished draft with independent version zero. Required scope: definition:write.'
+      x-required-scope: definition:write
+      responses:
+        '201':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkflowDraft'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DraftCreateRequest'
+  /drafts/{id}:
+    get:
+      tags:
+      - Definitions
+      operationId: getDraft
+      summary: Read a draft and its editor metadata
+      description: 'Read a draft and its editor metadata. Required scope: definition:write.'
+      x-required-scope: definition:write
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkflowDraft'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    put:
+      tags:
+      - Definitions
+      operationId: updateDraft
+      summary: Replace a draft only at its reviewed expectedVersion
+      description: 'Replace a draft only at its reviewed expectedVersion. Required scope: definition:write.'
+      x-required-scope: definition:write
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkflowDraft'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DraftUpdateRequest'
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    delete:
+      tags:
+      - Definitions
+      operationId: deleteDraft
+      summary: Delete a draft only at its reviewed version
+      description: 'Delete a draft only at its reviewed version. Required scope: definition:write.'
+      x-required-scope: definition:write
+      responses:
+        '204':
+          description: Success
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: version
+        in: query
+        required: true
+        schema:
+          type: integer
+          format: int64
+          minimum: 0
 components:
   securitySchemes:
     bearerAuth:
@@ -2748,3 +3020,61 @@ components:
       - message
       - taskId
       additionalProperties: false
+    DraftCreateRequest:
+      type: object
+      properties:
+        name:
+          type: string
+          minLength: 1
+        definition:
+          type: object
+          additionalProperties: true
+          description: Unpublished candidate; incomplete workflow semantics are allowed.
+        editor:
+          type: object
+          additionalProperties: true
+          description: Positions and viewport; never copied into a released definition.
+      required:
+      - name
+      - definition
+    DraftUpdateRequest:
+      allOf:
+      - $ref: '#/components/schemas/DraftCreateRequest'
+      - type: object
+        properties:
+          expectedVersion:
+            type: integer
+            format: int64
+            minimum: 0
+        required:
+        - expectedVersion
+    WorkflowDraft:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        definition:
+          type: object
+          additionalProperties: true
+        editor:
+          type: object
+          additionalProperties: true
+        version:
+          type: integer
+          format: int64
+        actor:
+          $ref: '#/components/schemas/Actor'
+        updatedAt:
+          type: string
+          format: date-time
+      required:
+      - id
+      - name
+      - definition
+      - editor
+      - version
+      - actor
+      - updatedAt

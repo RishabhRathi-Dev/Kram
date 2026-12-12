@@ -20,6 +20,7 @@ import java.util.UUID;
 public final class InMemoryWorkflowRepository implements RuntimeRepository {
     private final HashMap<UUID, Workflow> workflows = new HashMap<>();
     private final HashMap<String, List<DefinitionRevision>> definitions = new HashMap<>();
+    private final HashMap<UUID, WorkflowDraft> drafts = new HashMap<>();
     private final HashMap<UUID, OutboxDelivery> outbox = new HashMap<>();
     private final HashMap<UUID, Instant> outboxAvailable = new HashMap<>();
     private final HashMap<String, WorkerRegistration> workers = new HashMap<>();
@@ -77,6 +78,59 @@ public final class InMemoryWorkflowRepository implements RuntimeRepository {
     public synchronized Optional<WorkflowDefinition> definition(String name) {
         var revisions = definitions.get(name);
         return revisions == null ? Optional.empty() : Optional.of(revisions.getLast().definition());
+    }
+
+    @Override
+    public synchronized List<WorkflowDefinition> definitions(String after, int limit) {
+        pageLimit(limit);
+        return definitions.values().stream().map(revisions -> revisions.getLast().definition())
+                .filter(definition -> after == null || compareNames(definition.name(), after) > 0)
+                .sorted((left, right) -> compareNames(left.name(), right.name())).limit(limit).toList();
+    }
+
+    private static int compareNames(String left, String right) {
+        return java.util.Arrays.compare(left.codePoints().toArray(), right.codePoints().toArray());
+    }
+
+    @Override
+    public synchronized List<WorkflowDraft> drafts(UUID after, int limit) {
+        pageLimit(limit);
+        return drafts.values().stream().filter(draft -> after == null || draft.id().toString().compareTo(after.toString()) > 0)
+                .sorted(java.util.Comparator.comparing(draft -> draft.id().toString())).limit(limit).toList();
+    }
+
+    @Override
+    public synchronized Optional<WorkflowDraft> draft(UUID id) { return Optional.ofNullable(drafts.get(java.util.Objects.requireNonNull(id))); }
+
+    @Override
+    public synchronized boolean insertDraft(WorkflowDraft draft) {
+        if (draft.version() != 0) throw new IllegalArgumentException("New draft must be version zero");
+        return drafts.putIfAbsent(draft.id(), draft) == null;
+    }
+
+    @Override
+    public synchronized boolean updateDraft(long expectedVersion, WorkflowDraft replacement) {
+        if (expectedVersion < 0 || expectedVersion == Long.MAX_VALUE || replacement.version() != expectedVersion + 1) {
+            throw new IllegalArgumentException("Draft version must increment");
+        }
+        var current = drafts.get(replacement.id());
+        if (current == null || current.version() != expectedVersion) return false;
+        drafts.put(replacement.id(), replacement);
+        return true;
+    }
+
+    @Override
+    public synchronized boolean deleteDraft(UUID id, long expectedVersion) {
+        java.util.Objects.requireNonNull(id);
+        if (expectedVersion < 0) throw new IllegalArgumentException("Invalid expected draft version");
+        var current = drafts.get(id);
+        if (current == null || current.version() != expectedVersion) return false;
+        drafts.remove(id);
+        return true;
+    }
+
+    private static void pageLimit(int limit) {
+        if (limit < 1 || limit > 1000) throw new IllegalArgumentException("Limit must be 1..1000");
     }
 
     @Override

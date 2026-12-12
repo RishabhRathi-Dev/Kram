@@ -189,6 +189,48 @@ class HttpDefinitionTest {
         }
     }
 
+    @Test void catalogAndDraftsAreScopedVersionedAndSeparateFromPublication() throws Exception {
+        try (var fixture = new Fixture()) {
+            assertEquals(201, fixture.request("/definitions", example("diamond.json"), "definition:write").statusCode());
+            var catalog = fixture.request("GET", "/definitions?limit=1", null, "workflow:read");
+            assertEquals(200, catalog.statusCode());
+            assertEquals("diamond", JSON.read(catalog.body(), JsonNode.class).path(0).path("name").asText());
+            assertEquals("[]", fixture.request("GET", "/definitions?after=diamond", null, "workflow:read").body());
+            assertEquals(200, fixture.request("GET", "/definitions/diamond", null, "workflow:read").statusCode());
+            assertEquals(403, fixture.request("GET", "/definitions", null, "definition:write").statusCode());
+            assertEquals(400, fixture.request("GET", "/definitions?limit=1&limit=2", null, "workflow:read").statusCode());
+
+            String create = """
+                    {"name":"Unfinished design","definition":{"name":"","tasks":[],"timeout":123456789.123456789},
+                     "editor":{"positions":{"task":{"x":25,"y":50}},"zoom":1.25}}
+                    """;
+            assertEquals(403, fixture.request("POST", "/drafts", create, "workflow:write").statusCode());
+            var created = fixture.request("POST", "/drafts", create, "definition:write");
+            assertEquals(201, created.statusCode(), created.body());
+            var draft = JSON.read(created.body(), JsonNode.class);
+            String id = draft.path("id").asText();
+            assertEquals(0, draft.path("version").asLong());
+            assertEquals(AUTHOR.id(), draft.path("actor").path("id").asText());
+            assertTrue(created.body().contains("123456789.123456789"), "Draft transport must preserve nanoseconds");
+            assertEquals(200, fixture.request("GET", "/drafts/" + id, null, "definition:write").statusCode());
+            assertEquals(403, fixture.request("GET", "/drafts/" + id, null, "workflow:read").statusCode());
+            assertEquals(1, JSON.read(fixture.request("GET", "/drafts?limit=1", null, "definition:write").body(), JsonNode.class).size());
+            assertEquals("[]", fixture.request("GET", "/drafts?after=" + id, null, "definition:write").body());
+            var change = JSON.read(create, ObjectNode.class).put("expectedVersion", 0).put("name", "Reviewed draft");
+            var saved = fixture.request("PUT", "/drafts/" + id, change.toString(), "definition:write");
+            assertEquals(200, saved.statusCode());
+            assertEquals(1, JSON.read(saved.body(), JsonNode.class).path("version").asLong());
+            assertEquals(409, fixture.request("PUT", "/drafts/" + id, change.toString(), "definition:write").statusCode());
+            assertEquals(409, fixture.request("DELETE", "/drafts/" + id + "?version=0", null, "definition:write").statusCode());
+            assertEquals(400, fixture.request("DELETE", "/drafts/" + id, null, "definition:write").statusCode());
+            assertEquals(204, fixture.request("DELETE", "/drafts/" + id + "?version=1", null, "definition:write").statusCode());
+            assertEquals(404, fixture.request("GET", "/drafts/" + id, null, "definition:write").statusCode());
+            assertEquals(400, fixture.request("POST", "/drafts", "{\"name\":\"bad\",\"definition\":[]}", "definition:write").statusCode());
+            assertEquals(1, fixture.repository.history("diamond").size());
+            fixture.assertNoRuns();
+        }
+    }
+
     private static String example(String name) throws Exception {
         Path root = Path.of(System.getProperty("user.dir"));
         if (!Files.isDirectory(root.resolve("examples"))) root = root.getParent();
@@ -220,6 +262,9 @@ class HttpDefinitionTest {
         }
 
         HttpResponse<String> request(String path, String body, String scope) throws Exception {
+            return request("POST", path, body, scope);
+        }
+        HttpResponse<String> request(String method, String path, String body, String scope) throws Exception {
             var request = HttpRequest.newBuilder(base.resolve(path)).timeout(Duration.ofSeconds(10)).header("Content-Type", "application/json");
             if (scope != null) {
                 var jwt = new SignedJWT(new JWSHeader.Builder(JWSAlgorithm.RS256).keyID("definitions").build(), new JWTClaimsSet.Builder()
@@ -227,7 +272,7 @@ class HttpDefinitionTest {
                         .jwtID(UUID.randomUUID().toString()).issueTime(Date.from(clock.instant())).expirationTime(Date.from(clock.instant().plusSeconds(300))).build());
                 jwt.sign(new RSASSASigner(key)); request.header("Authorization", "Bearer " + jwt.serialize());
             }
-            return client.send(request.POST(HttpRequest.BodyPublishers.ofString(body)).build(), HttpResponse.BodyHandlers.ofString());
+            return client.send(request.method(method, body == null ? HttpRequest.BodyPublishers.noBody() : HttpRequest.BodyPublishers.ofString(body)).build(), HttpResponse.BodyHandlers.ofString());
         }
 
         void assertIssue(String body, String path, String taskId) throws Exception {

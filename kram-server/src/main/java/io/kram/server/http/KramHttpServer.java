@@ -1,5 +1,6 @@
 package io.kram.server.http;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.sun.net.httpserver.*;
 import io.kram.api.dto.WorkflowSummary;
 import io.kram.engine.domain.*;
@@ -31,6 +32,8 @@ public final class KramHttpServer implements AutoCloseable {
     public record TaskCommand(UUID token, Map<String, String> output, String outcome, String error, long leaseSeconds, long generation) { }
     public record ScheduleRequest(String definitionName, String cron, String zone, Instant at) { }
     public record VersionRequest(long version) { }
+    public record DraftRequest(String name, JsonNode definition, JsonNode editor, Long expectedVersion) { }
+    public record DraftView(UUID id, String name, JsonNode definition, JsonNode editor, long version, Actor actor, Instant updatedAt) { }
     private final HttpServer server;
     private final ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor();
     private final Semaphore requests = new Semaphore(256);
@@ -88,6 +91,37 @@ public final class KramHttpServer implements AutoCloseable {
                 var after = parameters.containsKey("after") ? UUID.fromString(parameters.get("after")) : null;
                 int limit = Integer.parseInt(parameters.getOrDefault("limit", "100"));
                 send(exchange, 200, runtime.activeWorkflows(after, limit).stream().map(w -> Map.of("id", w.id(), "status", w.status())).toList()); return;
+            }
+            if (method.equals("GET") && path.equals(List.of("definitions"))) {
+                principal.require("workflow:read"); var parameters = query(exchange.getRequestURI().getRawQuery());
+                send(exchange, 200, workflows.definitions(parameters.get("after"), Integer.parseInt(parameters.getOrDefault("limit", "100")))); return;
+            }
+            if (method.equals("GET") && path.size() == 2 && path.getFirst().equals("definitions")) {
+                principal.require("workflow:read"); send(exchange, 200, workflows.definition(path.get(1))); return;
+            }
+            if (!path.isEmpty() && path.getFirst().equals("drafts") && path.size() <= 2) {
+                principal.require("definition:write");
+                if (path.size() == 1 && method.equals("GET")) {
+                    var parameters = query(exchange.getRequestURI().getRawQuery());
+                    UUID after = parameters.containsKey("after") ? UUID.fromString(parameters.get("after")) : null;
+                    send(exchange, 200, workflows.drafts(after, Integer.parseInt(parameters.getOrDefault("limit", "100"))).stream().map(this::draftView).toList()); return;
+                }
+                if (path.size() == 2 && method.equals("GET")) {
+                    send(exchange, 200, draftView(workflows.draft(UUID.fromString(path.get(1))))); return;
+                }
+                if (path.size() == 2 && method.equals("DELETE")) {
+                    var parameters = query(exchange.getRequestURI().getRawQuery());
+                    long version = Long.parseLong(Objects.requireNonNull(parameters.get("version")));
+                    workflows.deleteDraft(UUID.fromString(path.get(1)), version, principal.actor()); send(exchange, 204, null); return;
+                }
+                if (path.size() == 1 && method.equals("POST") || path.size() == 2 && method.equals("PUT")) {
+                    var command = body(exchange, DraftRequest.class);
+                    if (command.definition() == null || !command.definition().isObject() || command.editor() != null && !command.editor().isObject()) throw new IllegalArgumentException("Draft definition and editor must be objects");
+                    String definition = json.write(command.definition()), editor = command.editor() == null ? "{}" : json.write(command.editor());
+                    var saved = path.size() == 1 ? workflows.createDraft(command.name(), definition, editor, principal.actor())
+                            : workflows.updateDraft(UUID.fromString(path.get(1)), Objects.requireNonNull(command.expectedVersion()), command.name(), definition, editor, principal.actor());
+                    send(exchange, path.size() == 1 ? 201 : 200, draftView(saved)); return;
+                }
             }
             if (method.equals("POST") && path.equals(List.of("definitions"))) {
                 principal.require("definition:write");
@@ -187,6 +221,10 @@ public final class KramHttpServer implements AutoCloseable {
     private <T> T body(HttpExchange exchange, Class<T> type) throws IOException {
         return Objects.requireNonNull(json.read(bodyText(exchange), type));
     }
+    private DraftView draftView(WorkflowDraft draft) {
+        return new DraftView(draft.id(), draft.name(), json.read(draft.definitionJson(), JsonNode.class),
+                json.read(draft.editorJson(), JsonNode.class), draft.version(), draft.actor(), draft.updatedAt());
+    }
     private String bodyText(HttpExchange exchange) throws IOException {
         var contentType = exchange.getRequestHeaders().getFirst("Content-Type");
         if (contentType == null || !contentType.toLowerCase(Locale.ROOT).startsWith("application/json")) throw new IllegalArgumentException("JSON body required");
@@ -197,7 +235,12 @@ public final class KramHttpServer implements AutoCloseable {
     private static Duration seconds(long value) { if (value < 1 || value > 604800) throw new IllegalArgumentException("Duration must be 1..604800 seconds"); return Duration.ofSeconds(value); }
     private static Map<String, String> query(String query) {
         var parameters = new HashMap<String, String>(); if (query == null) return parameters;
-        for (var pair : query.split("&")) { var parts = pair.split("=", 2); parameters.put(parts[0], parts.length > 1 ? parts[1] : ""); } return parameters;
+        for (var pair : query.split("&")) {
+            var parts = pair.split("=", 2);
+            String key = URLDecoder.decode(parts[0], StandardCharsets.UTF_8);
+            if (parameters.putIfAbsent(key, parts.length > 1 ? URLDecoder.decode(parts[1], StandardCharsets.UTF_8) : "") != null) throw new IllegalArgumentException("Duplicate query parameter");
+        }
+        return parameters;
     }
     private static void verifyPeer(HttpExchange exchange, String subject) {
         try {

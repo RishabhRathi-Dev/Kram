@@ -32,7 +32,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import static org.junit.jupiter.api.Assertions.*;
 
 /** Reuse these storage semantics for every future repository implementation. */
-public abstract class WorkflowRepositoryContract {
+public abstract class WorkflowRepositoryContract extends AuthoringRepositoryContract {
     protected abstract WorkflowRepository repository();
 
     @Test
