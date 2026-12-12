@@ -119,6 +119,7 @@ class ArchitectureTest {
 
     private static boolean compositionRoot(String name) {
         return name.equals("io.kram.server.KramServerMain") || name.startsWith("io.kram.server.KramServerMain$")
+                || name.equals("io.kram.server.KramOfflineMain") || name.startsWith("io.kram.server.KramOfflineMain$")
                 || name.equals("io.kram.server.KramDemo") || name.startsWith("io.kram.server.KramDemo$");
     }
 

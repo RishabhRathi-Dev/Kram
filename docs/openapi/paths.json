@@ -307,6 +307,31 @@
         },
         {
           "$ref": "#/components/parameters/PageLimit"
+        },
+        {
+          "name": "includeTerminal",
+          "in": "query",
+          "schema": {
+            "type": "boolean",
+            "default": false
+          },
+          "description": "Return full workflow summaries including terminal runs. Default preserves active-only id/status response."
+        },
+        {
+          "name": "definition",
+          "in": "query",
+          "schema": {
+            "type": "string"
+          },
+          "description": "Exact definition name filter when includeTerminal=true."
+        },
+        {
+          "name": "status",
+          "in": "query",
+          "schema": {
+            "$ref": "#/components/schemas/WorkflowStatus"
+          },
+          "description": "Status filter when includeTerminal=true."
         }
       ],
       "responses": {
@@ -315,10 +340,20 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "array",
-                "items": {
-                  "$ref": "#/components/schemas/ActiveWorkflow"
-                }
+                "oneOf": [
+                  {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/components/schemas/ActiveWorkflow"
+                    }
+                  },
+                  {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/components/schemas/WorkflowSummary"
+                    }
+                  }
+                ]
               }
             }
           }
@@ -571,6 +606,367 @@
         },
         "503": {
           "$ref": "#/components/responses/Unavailable"
+        }
+      }
+    }
+  },
+  "/definitions": {
+    "post": {
+      "tags": [
+        "Definitions"
+      ],
+      "summary": "Publish the first definition without starting a run",
+      "description": "Atomically registers revision 1 and its author-attributed revision history. Creates no workflow instance, audit event, or dispatch event. The name must not already exist; concurrent or duplicate registration returns 409, including an identical definition. Use POST /workflows separately with this exact returned definition to start a run. Required scope: `definition:write` (or `kram:admin`).",
+      "operationId": "registerDefinition",
+      "x-required-scope": "definition:write",
+      "requestBody": {
+        "required": true,
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/WorkflowDefinition"
+            },
+            "example": {
+              "name": "diamond",
+              "revision": 1,
+              "concurrencyLimit": 2,
+              "tasks": [
+                {
+                  "id": "validate",
+                  "type": "echo",
+                  "dependencies": [],
+                  "input": {
+                    "message": "validate"
+                  },
+                  "timeout": "PT1M",
+                  "retryPolicy": {
+                    "maxAttempts": 3,
+                    "initialDelay": "PT1S",
+                    "multiplier": 2,
+                    "maxDelay": "PT30S"
+                  },
+                  "priority": 0,
+                  "kind": "machine",
+                  "compensationType": null
+                },
+                {
+                  "id": "a",
+                  "type": "echo",
+                  "dependencies": [
+                    "validate"
+                  ],
+                  "input": {
+                    "message": "a"
+                  },
+                  "timeout": "PT1M",
+                  "retryPolicy": {
+                    "maxAttempts": 3,
+                    "initialDelay": "PT1S",
+                    "multiplier": 2,
+                    "maxDelay": "PT30S"
+                  },
+                  "priority": 0,
+                  "kind": "machine",
+                  "compensationType": null
+                },
+                {
+                  "id": "b",
+                  "type": "echo",
+                  "dependencies": [
+                    "validate"
+                  ],
+                  "input": {
+                    "message": "b"
+                  },
+                  "timeout": "PT1M",
+                  "retryPolicy": {
+                    "maxAttempts": 3,
+                    "initialDelay": "PT1S",
+                    "multiplier": 2,
+                    "maxDelay": "PT30S"
+                  },
+                  "priority": 0,
+                  "kind": "machine",
+                  "compensationType": null
+                },
+                {
+                  "id": "finish",
+                  "type": "echo",
+                  "dependencies": [
+                    "a",
+                    "b"
+                  ],
+                  "input": {
+                    "message": "finish"
+                  },
+                  "timeout": "PT1M",
+                  "retryPolicy": {
+                    "maxAttempts": 3,
+                    "initialDelay": "PT1S",
+                    "multiplier": 2,
+                    "maxDelay": "PT30S"
+                  },
+                  "priority": 0,
+                  "kind": "machine",
+                  "compensationType": null
+                }
+              ],
+              "graph": null
+            }
+          }
+        }
+      },
+      "responses": {
+        "201": {
+          "description": "The registered immutable definition. Duration values are serialized as numeric seconds.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WorkflowDefinition"
+              }
+            }
+          }
+        },
+        "400": {
+          "$ref": "#/components/responses/BadRequest"
+        },
+        "401": {
+          "$ref": "#/components/responses/Unauthorized"
+        },
+        "403": {
+          "$ref": "#/components/responses/Forbidden"
+        },
+        "409": {
+          "$ref": "#/components/responses/Conflict"
+        },
+        "429": {
+          "$ref": "#/components/responses/TooManyRequests"
+        },
+        "500": {
+          "$ref": "#/components/responses/InternalError"
+        },
+        "503": {
+          "$ref": "#/components/responses/Unavailable"
+        }
+      }
+    },
+    "get": {
+      "tags": [
+        "Definitions"
+      ],
+      "operationId": "listDefinitions",
+      "summary": "List current published definitions in name order",
+      "description": "List current published definitions in name order. Required scope: workflow:read.",
+      "x-required-scope": "workflow:read",
+      "responses": {
+        "200": {
+          "description": "Success",
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/WorkflowDefinition"
+                }
+              }
+            }
+          }
+        },
+        "400": {
+          "$ref": "#/components/responses/BadRequest"
+        },
+        "401": {
+          "$ref": "#/components/responses/Unauthorized"
+        },
+        "403": {
+          "$ref": "#/components/responses/Forbidden"
+        },
+        "404": {
+          "$ref": "#/components/responses/NotFound"
+        },
+        "409": {
+          "$ref": "#/components/responses/Conflict"
+        },
+        "429": {
+          "$ref": "#/components/responses/TooManyRequests"
+        },
+        "503": {
+          "$ref": "#/components/responses/Unavailable"
+        }
+      },
+      "parameters": [
+        {
+          "name": "after",
+          "in": "query",
+          "description": "Exclusive cursor from the last returned item.",
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "limit",
+          "in": "query",
+          "schema": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1000,
+            "default": 100
+          }
+        }
+      ]
+    }
+  },
+  "/definitions/validate": {
+    "post": {
+      "tags": [
+        "Definitions"
+      ],
+      "summary": "Validate a candidate definition without saving it",
+      "description": "Read-only syntax and domain validation using the same definition model as publication and submission. Any well-formed JSON candidate returns 200 with valid and issues; malformed JSON or trailing content returns 400. Issues identify a JSON Pointer, and taskId when available. Reports the first issue; correct it and validate again. This operation never invokes persistence, checks name availability, or checks publication revision against current state. A valid definition may still conflict at publication. Required scope: `definition:write` (or `kram:admin`).",
+      "operationId": "validateDefinition",
+      "x-required-scope": "definition:write",
+      "requestBody": {
+        "required": true,
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/WorkflowDefinition"
+            },
+            "example": {
+              "name": "diamond",
+              "revision": 1,
+              "concurrencyLimit": 2,
+              "tasks": [
+                {
+                  "id": "validate",
+                  "type": "echo",
+                  "dependencies": [],
+                  "input": {
+                    "message": "validate"
+                  },
+                  "timeout": "PT1M",
+                  "retryPolicy": {
+                    "maxAttempts": 3,
+                    "initialDelay": "PT1S",
+                    "multiplier": 2,
+                    "maxDelay": "PT30S"
+                  },
+                  "priority": 0,
+                  "kind": "machine",
+                  "compensationType": null
+                },
+                {
+                  "id": "a",
+                  "type": "echo",
+                  "dependencies": [
+                    "validate"
+                  ],
+                  "input": {
+                    "message": "a"
+                  },
+                  "timeout": "PT1M",
+                  "retryPolicy": {
+                    "maxAttempts": 3,
+                    "initialDelay": "PT1S",
+                    "multiplier": 2,
+                    "maxDelay": "PT30S"
+                  },
+                  "priority": 0,
+                  "kind": "machine",
+                  "compensationType": null
+                },
+                {
+                  "id": "b",
+                  "type": "echo",
+                  "dependencies": [
+                    "validate"
+                  ],
+                  "input": {
+                    "message": "b"
+                  },
+                  "timeout": "PT1M",
+                  "retryPolicy": {
+                    "maxAttempts": 3,
+                    "initialDelay": "PT1S",
+                    "multiplier": 2,
+                    "maxDelay": "PT30S"
+                  },
+                  "priority": 0,
+                  "kind": "machine",
+                  "compensationType": null
+                },
+                {
+                  "id": "finish",
+                  "type": "echo",
+                  "dependencies": [
+                    "a",
+                    "b"
+                  ],
+                  "input": {
+                    "message": "finish"
+                  },
+                  "timeout": "PT1M",
+                  "retryPolicy": {
+                    "maxAttempts": 3,
+                    "initialDelay": "PT1S",
+                    "multiplier": 2,
+                    "maxDelay": "PT30S"
+                  },
+                  "priority": 0,
+                  "kind": "machine",
+                  "compensationType": null
+                }
+              ],
+              "graph": null
+            }
+          }
+        }
+      },
+      "responses": {
+        "200": {
+          "description": "Candidate validity and a localized issue when invalid.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DefinitionValidation"
+              },
+              "examples": {
+                "valid": {
+                  "value": {
+                    "valid": true,
+                    "issues": []
+                  }
+                },
+                "invalidTimeout": {
+                  "value": {
+                    "valid": false,
+                    "issues": [
+                      {
+                        "path": "/tasks/0/timeout",
+                        "message": "Timeout must be positive",
+                        "taskId": "validate"
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        "400": {
+          "$ref": "#/components/responses/BadRequest"
+        },
+        "401": {
+          "$ref": "#/components/responses/Unauthorized"
+        },
+        "403": {
+          "$ref": "#/components/responses/Forbidden"
+        },
+        "429": {
+          "$ref": "#/components/responses/TooManyRequests"
+        },
+        "500": {
+          "$ref": "#/components/responses/InternalError"
         }
       }
     }
@@ -1716,6 +2112,49 @@
           "$ref": "#/components/responses/Unavailable"
         }
       }
+    },
+    "get": {
+      "tags": [
+        "Schedules"
+      ],
+      "summary": "List schedules including disabled ones",
+      "operationId": "listSchedules",
+      "x-required-scope": "workflow:read",
+      "parameters": [
+        {
+          "name": "after",
+          "in": "query",
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        },
+        {
+          "name": "limit",
+          "in": "query",
+          "schema": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1000,
+            "default": 100
+          }
+        }
+      ],
+      "responses": {
+        "200": {
+          "description": "UUID-ordered page. after is exclusive.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/WorkflowSchedule"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "/schedules/{id}": {
@@ -1836,6 +2275,56 @@
           "$ref": "#/components/responses/Unavailable"
         }
       }
+    },
+    "put": {
+      "tags": [
+        "Schedules"
+      ],
+      "summary": "Update or enable a schedule at its reviewed version",
+      "operationId": "updateSchedule",
+      "x-required-scope": "schedule:write",
+      "parameters": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      ],
+      "requestBody": {
+        "required": true,
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ScheduleUpdateRequest"
+            }
+          }
+        }
+      },
+      "responses": {
+        "200": {
+          "description": "Updated schedule, version incremented. No run is started by this operation.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WorkflowSchedule"
+              }
+            }
+          }
+        },
+        "409": {
+          "$ref": "#/components/responses/Conflict"
+        },
+        "400": {
+          "$ref": "#/components/responses/BadRequest"
+        },
+        "403": {
+          "$ref": "#/components/responses/Forbidden"
+        }
+      }
     }
   },
   "/metrics": {
@@ -1949,6 +2438,376 @@
               },
               "example": {
                 "status": "DOWN"
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "/definitions/{name}": {
+    "get": {
+      "tags": [
+        "Definitions"
+      ],
+      "operationId": "getDefinition",
+      "summary": "Read the current published definition",
+      "description": "Read the current published definition. Required scope: workflow:read.",
+      "x-required-scope": "workflow:read",
+      "responses": {
+        "200": {
+          "description": "Success",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WorkflowDefinition"
+              }
+            }
+          }
+        },
+        "400": {
+          "$ref": "#/components/responses/BadRequest"
+        },
+        "401": {
+          "$ref": "#/components/responses/Unauthorized"
+        },
+        "403": {
+          "$ref": "#/components/responses/Forbidden"
+        },
+        "404": {
+          "$ref": "#/components/responses/NotFound"
+        },
+        "409": {
+          "$ref": "#/components/responses/Conflict"
+        },
+        "429": {
+          "$ref": "#/components/responses/TooManyRequests"
+        },
+        "503": {
+          "$ref": "#/components/responses/Unavailable"
+        }
+      },
+      "parameters": [
+        {
+          "name": "name",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ]
+    }
+  },
+  "/drafts": {
+    "get": {
+      "tags": [
+        "Definitions"
+      ],
+      "operationId": "listDrafts",
+      "summary": "List shared authoring drafts in UUID order",
+      "description": "List shared authoring drafts in UUID order. Required scope: definition:write.",
+      "x-required-scope": "definition:write",
+      "responses": {
+        "200": {
+          "description": "Success",
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/WorkflowDraft"
+                }
+              }
+            }
+          }
+        },
+        "400": {
+          "$ref": "#/components/responses/BadRequest"
+        },
+        "401": {
+          "$ref": "#/components/responses/Unauthorized"
+        },
+        "403": {
+          "$ref": "#/components/responses/Forbidden"
+        },
+        "404": {
+          "$ref": "#/components/responses/NotFound"
+        },
+        "409": {
+          "$ref": "#/components/responses/Conflict"
+        },
+        "429": {
+          "$ref": "#/components/responses/TooManyRequests"
+        },
+        "503": {
+          "$ref": "#/components/responses/Unavailable"
+        }
+      },
+      "parameters": [
+        {
+          "name": "after",
+          "in": "query",
+          "description": "Exclusive cursor from the last returned item.",
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        },
+        {
+          "name": "limit",
+          "in": "query",
+          "schema": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1000,
+            "default": 100
+          }
+        }
+      ]
+    },
+    "post": {
+      "tags": [
+        "Definitions"
+      ],
+      "operationId": "createDraft",
+      "summary": "Create an unpublished draft with independent version zero",
+      "description": "Create an unpublished draft with independent version zero. Required scope: definition:write.",
+      "x-required-scope": "definition:write",
+      "responses": {
+        "201": {
+          "description": "Success",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WorkflowDraft"
+              }
+            }
+          }
+        },
+        "400": {
+          "$ref": "#/components/responses/BadRequest"
+        },
+        "401": {
+          "$ref": "#/components/responses/Unauthorized"
+        },
+        "403": {
+          "$ref": "#/components/responses/Forbidden"
+        },
+        "404": {
+          "$ref": "#/components/responses/NotFound"
+        },
+        "409": {
+          "$ref": "#/components/responses/Conflict"
+        },
+        "429": {
+          "$ref": "#/components/responses/TooManyRequests"
+        },
+        "503": {
+          "$ref": "#/components/responses/Unavailable"
+        }
+      },
+      "requestBody": {
+        "required": true,
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/DraftCreateRequest"
+            }
+          }
+        }
+      }
+    }
+  },
+  "/drafts/{id}": {
+    "get": {
+      "tags": [
+        "Definitions"
+      ],
+      "operationId": "getDraft",
+      "summary": "Read a draft and its editor metadata",
+      "description": "Read a draft and its editor metadata. Required scope: definition:write.",
+      "x-required-scope": "definition:write",
+      "responses": {
+        "200": {
+          "description": "Success",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WorkflowDraft"
+              }
+            }
+          }
+        },
+        "400": {
+          "$ref": "#/components/responses/BadRequest"
+        },
+        "401": {
+          "$ref": "#/components/responses/Unauthorized"
+        },
+        "403": {
+          "$ref": "#/components/responses/Forbidden"
+        },
+        "404": {
+          "$ref": "#/components/responses/NotFound"
+        },
+        "409": {
+          "$ref": "#/components/responses/Conflict"
+        },
+        "429": {
+          "$ref": "#/components/responses/TooManyRequests"
+        },
+        "503": {
+          "$ref": "#/components/responses/Unavailable"
+        }
+      },
+      "parameters": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      ]
+    },
+    "put": {
+      "tags": [
+        "Definitions"
+      ],
+      "operationId": "updateDraft",
+      "summary": "Replace a draft only at its reviewed expectedVersion",
+      "description": "Replace a draft only at its reviewed expectedVersion. Required scope: definition:write.",
+      "x-required-scope": "definition:write",
+      "responses": {
+        "200": {
+          "description": "Success",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WorkflowDraft"
+              }
+            }
+          }
+        },
+        "400": {
+          "$ref": "#/components/responses/BadRequest"
+        },
+        "401": {
+          "$ref": "#/components/responses/Unauthorized"
+        },
+        "403": {
+          "$ref": "#/components/responses/Forbidden"
+        },
+        "404": {
+          "$ref": "#/components/responses/NotFound"
+        },
+        "409": {
+          "$ref": "#/components/responses/Conflict"
+        },
+        "429": {
+          "$ref": "#/components/responses/TooManyRequests"
+        },
+        "503": {
+          "$ref": "#/components/responses/Unavailable"
+        }
+      },
+      "requestBody": {
+        "required": true,
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/DraftUpdateRequest"
+            }
+          }
+        }
+      },
+      "parameters": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      ]
+    },
+    "delete": {
+      "tags": [
+        "Definitions"
+      ],
+      "operationId": "deleteDraft",
+      "summary": "Delete a draft only at its reviewed version",
+      "description": "Delete a draft only at its reviewed version. Required scope: definition:write.",
+      "x-required-scope": "definition:write",
+      "responses": {
+        "204": {
+          "description": "Success"
+        },
+        "400": {
+          "$ref": "#/components/responses/BadRequest"
+        },
+        "401": {
+          "$ref": "#/components/responses/Unauthorized"
+        },
+        "403": {
+          "$ref": "#/components/responses/Forbidden"
+        },
+        "404": {
+          "$ref": "#/components/responses/NotFound"
+        },
+        "409": {
+          "$ref": "#/components/responses/Conflict"
+        },
+        "429": {
+          "$ref": "#/components/responses/TooManyRequests"
+        },
+        "503": {
+          "$ref": "#/components/responses/Unavailable"
+        }
+      },
+      "parameters": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        },
+        {
+          "name": "version",
+          "in": "query",
+          "required": true,
+          "schema": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      ]
+    }
+  },
+  "/console/auth/config": {
+    "get": {
+      "tags": [
+        "Authentication"
+      ],
+      "summary": "Read public Auth0 public-client configuration",
+      "operationId": "auth0Configuration",
+      "security": [],
+      "responses": {
+        "200": {
+          "description": "Public configuration; disabled when Auth0 is not configured. Contains no secrets.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Auth0Config"
               }
             }
           }

@@ -78,6 +78,26 @@ explicit boundaries:
 New orchestration behavior belongs in domain/application code behind engine-owned
 ports. Adapters implement infrastructure details; composition roots wire them.
 
+The [Rust workflow designer handoff](workflow-designer.md) records the original
+design. The console now covers authoring, revisions, operations, and Auth0;
+see [console development](../kram-console/README.md) and the
+[desktop administration workspace](../kram-desktop/README.md).
+`mvn -Pcoverage,console clean verify` also builds and packages the pinned Rust client
+and checks its actual assets, Wasm MIME type, and production content security policy.
+Run `cargo test --locked` and `cargo fmt --check` from `kram-console/` for the
+browser model and formatting checks. CI runs these checks on Linux and Windows.
+The native administration core is checked with `cargo test --locked
+--no-default-features` and `cargo fmt --check` from `kram-desktop/` on both hosts.
+Linux needs `libdbus-1-dev` and `pkg-config` to compile the credential-store adapter;
+core tests do not require a running Secret Service session.
+
+Windows CI additionally packages the desktop with bundled Java/PostgreSQL and
+runs `python scripts/verify-desktop.py --executable
+kram-desktop/target/release/kram-offline.exe`. This checks authenticated execution,
+encrypted backup/restore, wrong-passphrase preservation, and restart durability
+using the actual bundled executables. Linux/macOS desktop packaging needs
+verification on the corresponding host; core tests alone do not verify installers.
+
 ## GitHub Actions
 
 `.github/workflows/ci.yml` runs on pushes, pull requests, and manual dispatch:

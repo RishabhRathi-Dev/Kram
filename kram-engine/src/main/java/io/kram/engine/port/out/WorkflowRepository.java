@@ -8,6 +8,7 @@ import io.kram.engine.domain.Actor;
 import io.kram.engine.domain.ExecutionLimits;
 import io.kram.engine.domain.MigrationPreview;
 import io.kram.engine.domain.PublicationMode;
+import io.kram.engine.domain.WorkflowDraft;
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
@@ -18,6 +19,12 @@ import java.util.UUID;
  * coordinated with publication so no instance can be submitted on a stale revision. */
 public interface WorkflowRepository {
     boolean insert(Workflow workflow);
+    /** Atomically register revision 1 and attributable history, without instances or dispatch events.
+     * Return false when the name already exists, including an identical definition. Coordinate
+     * with insert and publication using the same family lock. */
+    default boolean register(WorkflowDefinition definition, Actor actor, Instant now) {
+        throw new UnsupportedOperationException("Repository does not support initial definition registration");
+    }
     Optional<Workflow> find(UUID id);
     boolean compareAndSet(long expectedVersion, Workflow replacement);
     default boolean compareAndSet(long expectedVersion, Workflow replacement, ExecutionLimits limits) {
@@ -26,6 +33,29 @@ public interface WorkflowRepository {
     }
 
     default Optional<WorkflowDefinition> definition(String name) { return Optional.empty(); }
+    /** Keyset page in Unicode codepoint name order, exclusive cursor, limit 1..1000. */
+    default List<WorkflowDefinition> definitions(String after, int limit) {
+        throw new UnsupportedOperationException("Repository does not support definition catalog queries");
+    }
+    /** Drafts are independent of released definitions, runtime instances, and outbox events. */
+    default List<WorkflowDraft> drafts(UUID after, int limit) {
+        throw new UnsupportedOperationException("Repository does not support draft queries");
+    }
+    default Optional<WorkflowDraft> draft(UUID id) {
+        throw new UnsupportedOperationException("Repository does not support draft queries");
+    }
+    /** Insert version zero only; return false for an existing UUID. */
+    default boolean insertDraft(WorkflowDraft draft) {
+        throw new UnsupportedOperationException("Repository does not support drafts");
+    }
+    /** Atomically replace the expected version with exactly its successor, or return false. */
+    default boolean updateDraft(long expectedVersion, WorkflowDraft replacement) {
+        throw new UnsupportedOperationException("Repository does not support drafts");
+    }
+    /** Atomically delete only the expected version, or return false. */
+    default boolean deleteDraft(UUID id, long expectedVersion) {
+        throw new UnsupportedOperationException("Repository does not support drafts");
+    }
     default List<DefinitionRevision> history(String name) { return List.of(); }
 
     /** Read-only, consistent family snapshot; reject a concurrently replaced previous definition. */

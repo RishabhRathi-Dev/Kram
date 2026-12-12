@@ -4,6 +4,7 @@ import io.kram.engine.domain.Workflow;
 import io.kram.engine.domain.WorkflowDefinition;
 import io.kram.engine.domain.Actor;
 import io.kram.engine.domain.DefinitionRevision;
+import io.kram.engine.domain.WorkflowDraft;
 import io.kram.engine.domain.MigrationPlan;
 import io.kram.engine.domain.MigrationPreview;
 import io.kram.engine.domain.PublicationMode;
@@ -55,6 +56,73 @@ public final class WorkflowService implements WorkflowOperations {
         if (!repository.insert(workflow)) throw new IllegalStateException("Workflow id collision");
         observed(null, workflow, "SUBMITTED");
         return workflow;
+    }
+
+    @Override
+    public WorkflowDefinition register(WorkflowDefinition definition, Actor actor) {
+        Objects.requireNonNull(definition);
+        Objects.requireNonNull(actor);
+        if (definition.revision() != 1) throw new IllegalArgumentException("First definition must be revision 1");
+        if (!repository.register(definition, actor, clock.instant())) {
+            throw new ConcurrentModificationException("Definition already exists; publish a new revision to change it");
+        }
+        return definition;
+    }
+
+    @Override
+    public List<WorkflowDefinition> definitions(String after, int limit) {
+        pageLimit(limit);
+        return repository.definitions(after, limit);
+    }
+
+    @Override
+    public WorkflowDefinition definition(String name) {
+        return repository.definition(Objects.requireNonNull(name))
+                .orElseThrow(() -> new NoSuchElementException("Unknown definition: " + name));
+    }
+
+    @Override
+    public List<WorkflowDraft> drafts(UUID after, int limit) {
+        pageLimit(limit);
+        return repository.drafts(after, limit);
+    }
+
+    @Override
+    public WorkflowDraft draft(UUID id) {
+        return repository.draft(Objects.requireNonNull(id))
+                .orElseThrow(() -> new NoSuchElementException("Unknown draft: " + id));
+    }
+
+    @Override
+    public WorkflowDraft createDraft(String name, String definitionJson, String editorJson, Actor actor) {
+        var draft = new WorkflowDraft(UUID.randomUUID(), name, definitionJson, editorJson, 0, actor, clock.instant());
+        if (!repository.insertDraft(draft)) throw new IllegalStateException("Draft id collision");
+        return draft;
+    }
+
+    @Override
+    public WorkflowDraft updateDraft(UUID id, long expectedVersion, String name, String definitionJson, String editorJson, Actor actor) {
+        if (expectedVersion < 0 || expectedVersion == Long.MAX_VALUE) throw new IllegalArgumentException("Invalid expected draft version");
+        var replacement = new WorkflowDraft(id, name, definitionJson, editorJson, expectedVersion + 1, actor, clock.instant());
+        draft(id);
+        if (!repository.updateDraft(expectedVersion, replacement)) {
+            throw new ConcurrentModificationException("Draft changed; reload before saving");
+        }
+        return replacement;
+    }
+
+    @Override
+    public void deleteDraft(UUID id, long expectedVersion, Actor actor) {
+        Objects.requireNonNull(actor);
+        if (expectedVersion < 0) throw new IllegalArgumentException("Invalid expected draft version");
+        draft(id);
+        if (!repository.deleteDraft(id, expectedVersion)) {
+            throw new ConcurrentModificationException("Draft changed; reload before deleting");
+        }
+    }
+
+    private static void pageLimit(int limit) {
+        if (limit < 1 || limit > 1000) throw new IllegalArgumentException("Limit must be 1..1000");
     }
 
     @Override

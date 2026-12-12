@@ -18,9 +18,11 @@ info:
     and, when graph is present, forkJoins and maxVisits.
 
 
-    Create a definition by submitting its first workflow instance. Publish subsequent revisions through
-    the Definitions endpoints. Preview migration impact and review blockers before applying changes. This
-    API currently has no draft-save or definition-catalog-list endpoint.'
+    Validate definitions with POST /definitions/validate, then register revision 1 without execution with
+    POST /definitions. Start a run separately using POST /workflows with the exact published definition;
+    first submission can still register a definition. Publish subsequent revisions through the Definitions
+    endpoints. Preview migration impact and review blockers before applying changes. This API currently
+    has no draft-save or definition-catalog-list endpoint.'
 servers:
 - url: /
   description: This Kram server
@@ -30,7 +32,8 @@ tags:
 - name: Workflows
   description: Submit, inspect, cancel, replay, and audit workflow instances.
 - name: Definitions
-  description: Immutable definition revisions and publication previews.
+  description: Read-only validation, initial definition registration, immutable revisions, and publication
+    previews.
 - name: Migrations
   description: Review and apply migrations to individual instances.
 - name: Tasks
@@ -268,15 +271,36 @@ paths:
           type: string
           format: uuid
       - $ref: '#/components/parameters/PageLimit'
+      - name: includeTerminal
+        in: query
+        schema:
+          type: boolean
+          default: false
+        description: Return full workflow summaries including terminal runs. Default preserves active-only
+          id/status response.
+      - name: definition
+        in: query
+        schema:
+          type: string
+        description: Exact definition name filter when includeTerminal=true.
+      - name: status
+        in: query
+        schema:
+          $ref: '#/components/schemas/WorkflowStatus'
+        description: Status filter when includeTerminal=true.
       responses:
         '200':
           description: Successful response.
           content:
             application/json:
               schema:
-                type: array
-                items:
-                  $ref: '#/components/schemas/ActiveWorkflow'
+                oneOf:
+                - type: array
+                  items:
+                    $ref: '#/components/schemas/ActiveWorkflow'
+                - type: array
+                  items:
+                    $ref: '#/components/schemas/WorkflowSummary'
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -441,6 +465,269 @@ paths:
           $ref: '#/components/responses/InternalError'
         '503':
           $ref: '#/components/responses/Unavailable'
+  /definitions:
+    post:
+      tags:
+      - Definitions
+      summary: Publish the first definition without starting a run
+      description: 'Atomically registers revision 1 and its author-attributed revision history. Creates
+        no workflow instance, audit event, or dispatch event. The name must not already exist; concurrent
+        or duplicate registration returns 409, including an identical definition. Use POST /workflows
+        separately with this exact returned definition to start a run. Required scope: `definition:write`
+        (or `kram:admin`).'
+      operationId: registerDefinition
+      x-required-scope: definition:write
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WorkflowDefinition'
+            example:
+              name: diamond
+              revision: 1
+              concurrencyLimit: 2
+              tasks:
+              - id: validate
+                type: echo
+                dependencies: []
+                input:
+                  message: validate
+                timeout: PT1M
+                retryPolicy:
+                  maxAttempts: 3
+                  initialDelay: PT1S
+                  multiplier: 2
+                  maxDelay: PT30S
+                priority: 0
+                kind: machine
+                compensationType: null
+              - id: a
+                type: echo
+                dependencies:
+                - validate
+                input:
+                  message: a
+                timeout: PT1M
+                retryPolicy:
+                  maxAttempts: 3
+                  initialDelay: PT1S
+                  multiplier: 2
+                  maxDelay: PT30S
+                priority: 0
+                kind: machine
+                compensationType: null
+              - id: b
+                type: echo
+                dependencies:
+                - validate
+                input:
+                  message: b
+                timeout: PT1M
+                retryPolicy:
+                  maxAttempts: 3
+                  initialDelay: PT1S
+                  multiplier: 2
+                  maxDelay: PT30S
+                priority: 0
+                kind: machine
+                compensationType: null
+              - id: finish
+                type: echo
+                dependencies:
+                - a
+                - b
+                input:
+                  message: finish
+                timeout: PT1M
+                retryPolicy:
+                  maxAttempts: 3
+                  initialDelay: PT1S
+                  multiplier: 2
+                  maxDelay: PT30S
+                priority: 0
+                kind: machine
+                compensationType: null
+              graph: null
+      responses:
+        '201':
+          description: The registered immutable definition. Duration values are serialized as numeric
+            seconds.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkflowDefinition'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+    get:
+      tags:
+      - Definitions
+      operationId: listDefinitions
+      summary: List current published definitions in name order
+      description: 'List current published definitions in name order. Required scope: workflow:read.'
+      x-required-scope: workflow:read
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/WorkflowDefinition'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+      parameters:
+      - name: after
+        in: query
+        description: Exclusive cursor from the last returned item.
+        schema:
+          type: string
+      - name: limit
+        in: query
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 1000
+          default: 100
+  /definitions/validate:
+    post:
+      tags:
+      - Definitions
+      summary: Validate a candidate definition without saving it
+      description: 'Read-only syntax and domain validation using the same definition model as publication
+        and submission. Any well-formed JSON candidate returns 200 with valid and issues; malformed JSON
+        or trailing content returns 400. Issues identify a JSON Pointer, and taskId when available. Reports
+        the first issue; correct it and validate again. This operation never invokes persistence, checks
+        name availability, or checks publication revision against current state. A valid definition may
+        still conflict at publication. Required scope: `definition:write` (or `kram:admin`).'
+      operationId: validateDefinition
+      x-required-scope: definition:write
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WorkflowDefinition'
+            example:
+              name: diamond
+              revision: 1
+              concurrencyLimit: 2
+              tasks:
+              - id: validate
+                type: echo
+                dependencies: []
+                input:
+                  message: validate
+                timeout: PT1M
+                retryPolicy:
+                  maxAttempts: 3
+                  initialDelay: PT1S
+                  multiplier: 2
+                  maxDelay: PT30S
+                priority: 0
+                kind: machine
+                compensationType: null
+              - id: a
+                type: echo
+                dependencies:
+                - validate
+                input:
+                  message: a
+                timeout: PT1M
+                retryPolicy:
+                  maxAttempts: 3
+                  initialDelay: PT1S
+                  multiplier: 2
+                  maxDelay: PT30S
+                priority: 0
+                kind: machine
+                compensationType: null
+              - id: b
+                type: echo
+                dependencies:
+                - validate
+                input:
+                  message: b
+                timeout: PT1M
+                retryPolicy:
+                  maxAttempts: 3
+                  initialDelay: PT1S
+                  multiplier: 2
+                  maxDelay: PT30S
+                priority: 0
+                kind: machine
+                compensationType: null
+              - id: finish
+                type: echo
+                dependencies:
+                - a
+                - b
+                input:
+                  message: finish
+                timeout: PT1M
+                retryPolicy:
+                  maxAttempts: 3
+                  initialDelay: PT1S
+                  multiplier: 2
+                  maxDelay: PT30S
+                priority: 0
+                kind: machine
+                compensationType: null
+              graph: null
+      responses:
+        '200':
+          description: Candidate validity and a localized issue when invalid.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DefinitionValidation'
+              examples:
+                valid:
+                  value:
+                    valid: true
+                    issues: []
+                invalidTimeout:
+                  value:
+                    valid: false
+                    issues:
+                    - path: /tasks/0/timeout
+                      message: Timeout must be positive
+                      taskId: validate
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
   /definitions/{name}/versions:
     get:
       tags:
@@ -1222,6 +1509,34 @@ paths:
           $ref: '#/components/responses/InternalError'
         '503':
           $ref: '#/components/responses/Unavailable'
+    get:
+      tags:
+      - Schedules
+      summary: List schedules including disabled ones
+      operationId: listSchedules
+      x-required-scope: workflow:read
+      parameters:
+      - name: after
+        in: query
+        schema:
+          type: string
+          format: uuid
+      - name: limit
+        in: query
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 1000
+          default: 100
+      responses:
+        '200':
+          description: UUID-ordered page. after is exclusive.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/WorkflowSchedule'
   /schedules/{id}:
     get:
       tags:
@@ -1301,6 +1616,38 @@ paths:
           $ref: '#/components/responses/InternalError'
         '503':
           $ref: '#/components/responses/Unavailable'
+    put:
+      tags:
+      - Schedules
+      summary: Update or enable a schedule at its reviewed version
+      operationId: updateSchedule
+      x-required-scope: schedule:write
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ScheduleUpdateRequest'
+      responses:
+        '200':
+          description: Updated schedule, version incremented. No run is started by this operation.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkflowSchedule'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
   /metrics:
     get:
       tags:
@@ -1381,6 +1728,249 @@ paths:
                 $ref: '#/components/schemas/Health'
               example:
                 status: DOWN
+  /definitions/{name}:
+    get:
+      tags:
+      - Definitions
+      operationId: getDefinition
+      summary: Read the current published definition
+      description: 'Read the current published definition. Required scope: workflow:read.'
+      x-required-scope: workflow:read
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkflowDefinition'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+      parameters:
+      - name: name
+        in: path
+        required: true
+        schema:
+          type: string
+  /drafts:
+    get:
+      tags:
+      - Definitions
+      operationId: listDrafts
+      summary: List shared authoring drafts in UUID order
+      description: 'List shared authoring drafts in UUID order. Required scope: definition:write.'
+      x-required-scope: definition:write
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/WorkflowDraft'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+      parameters:
+      - name: after
+        in: query
+        description: Exclusive cursor from the last returned item.
+        schema:
+          type: string
+          format: uuid
+      - name: limit
+        in: query
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 1000
+          default: 100
+    post:
+      tags:
+      - Definitions
+      operationId: createDraft
+      summary: Create an unpublished draft with independent version zero
+      description: 'Create an unpublished draft with independent version zero. Required scope: definition:write.'
+      x-required-scope: definition:write
+      responses:
+        '201':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkflowDraft'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DraftCreateRequest'
+  /drafts/{id}:
+    get:
+      tags:
+      - Definitions
+      operationId: getDraft
+      summary: Read a draft and its editor metadata
+      description: 'Read a draft and its editor metadata. Required scope: definition:write.'
+      x-required-scope: definition:write
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkflowDraft'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    put:
+      tags:
+      - Definitions
+      operationId: updateDraft
+      summary: Replace a draft only at its reviewed expectedVersion
+      description: 'Replace a draft only at its reviewed expectedVersion. Required scope: definition:write.'
+      x-required-scope: definition:write
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkflowDraft'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DraftUpdateRequest'
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    delete:
+      tags:
+      - Definitions
+      operationId: deleteDraft
+      summary: Delete a draft only at its reviewed version
+      description: 'Delete a draft only at its reviewed version. Required scope: definition:write.'
+      x-required-scope: definition:write
+      responses:
+        '204':
+          description: Success
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: version
+        in: query
+        required: true
+        schema:
+          type: integer
+          format: int64
+          minimum: 0
+  /console/auth/config:
+    get:
+      tags:
+      - Authentication
+      summary: Read public Auth0 public-client configuration
+      operationId: auth0Configuration
+      security: []
+      responses:
+        '200':
+          description: Public configuration; disabled when Auth0 is not configured. Contains no secrets.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Auth0Config'
 components:
   securitySchemes:
     bearerAuth:
@@ -1693,8 +2283,8 @@ components:
           format: int32
           minimum: 1
           example: 1
-          description: First submission must use 1. Publication requires the next consecutive revision.
-            Supply this explicitly in HTTP JSON.
+          description: Initial registration or first submission must use 1. Subsequent publication requires
+            the next consecutive revision. Supply this explicitly in HTTP JSON.
         graph:
           $ref: '#/components/schemas/WorkflowGraph'
       required:
@@ -2490,3 +3080,149 @@ components:
       required:
       - version
       additionalProperties: false
+    DefinitionValidation:
+      type: object
+      description: Domain validation does not reserve a name or guarantee publication can succeed.
+      properties:
+        valid:
+          type: boolean
+        issues:
+          type: array
+          items:
+            $ref: '#/components/schemas/DefinitionValidationIssue'
+      required:
+      - valid
+      - issues
+      additionalProperties: false
+    DefinitionValidationIssue:
+      type: object
+      properties:
+        path:
+          type: string
+          description: JSON Pointer to a field, task, edge, or graph. Empty string identifies the complete
+            candidate.
+          example: /tasks/0/timeout
+        message:
+          type: string
+          description: Human-readable validation detail. Do not use message text as a stable machine-readable
+            error code.
+        taskId:
+          type: string
+          nullable: true
+          description: Task ID if the issue can be associated with a named task.
+      required:
+      - path
+      - message
+      - taskId
+      additionalProperties: false
+    DraftCreateRequest:
+      type: object
+      properties:
+        name:
+          type: string
+          minLength: 1
+        definition:
+          type: object
+          additionalProperties: true
+          description: Unpublished candidate; incomplete workflow semantics are allowed.
+        editor:
+          type: object
+          additionalProperties: true
+          description: Positions and viewport; never copied into a released definition.
+      required:
+      - name
+      - definition
+    DraftUpdateRequest:
+      allOf:
+      - $ref: '#/components/schemas/DraftCreateRequest'
+      - type: object
+        properties:
+          expectedVersion:
+            type: integer
+            format: int64
+            minimum: 0
+        required:
+        - expectedVersion
+    WorkflowDraft:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        definition:
+          type: object
+          additionalProperties: true
+        editor:
+          type: object
+          additionalProperties: true
+        version:
+          type: integer
+          format: int64
+        actor:
+          $ref: '#/components/schemas/Actor'
+        updatedAt:
+          type: string
+          format: date-time
+      required:
+      - id
+      - name
+      - definition
+      - editor
+      - version
+      - actor
+      - updatedAt
+    Auth0Config:
+      type: object
+      required:
+      - enabled
+      - issuer
+      - clientId
+      - desktopClientId
+      - audience
+      - scopes
+      - authorizationEndpoint
+      - tokenEndpoint
+      - logoutEndpoint
+      properties:
+        enabled:
+          type: boolean
+        issuer:
+          type: string
+        clientId:
+          type: string
+        desktopClientId:
+          type: string
+        audience:
+          type: string
+        scopes:
+          type: string
+        authorizationEndpoint:
+          type: string
+        tokenEndpoint:
+          type: string
+        logoutEndpoint:
+          type: string
+    ScheduleUpdateRequest:
+      type: object
+      required:
+      - expectedVersion
+      - zone
+      - enabled
+      properties:
+        expectedVersion:
+          type: integer
+          format: int64
+          minimum: 0
+        cron:
+          type: string
+          nullable: true
+        zone:
+          type: string
+        at:
+          type: string
+          format: date-time
+          nullable: true
+        enabled:
+          type: boolean

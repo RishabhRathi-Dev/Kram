@@ -1,0 +1,45 @@
+# Optional loopback-only development server. Adjust the backend port to your API.
+trunk-version = "=0.21.14"
+
+[build]
+target = "index.html"
+dist = "dist"
+public_url = "/console/"
+locked = true
+
+[serve]
+addresses = ["127.0.0.1"]
+port = 8080
+open = false
+
+[[proxy]]
+backend = "http://127.0.0.1:8081/definitions"
+no_system_proxy = true
+
+[[proxy]]
+backend = "http://127.0.0.1:8081/workflows"
+no_system_proxy = true
+
+[[proxy]]
+backend = "http://127.0.0.1:8081/drafts"
+no_system_proxy = true
+
+[[proxy]]
+backend = "http://127.0.0.1:8081/schedules"
+no_system_proxy = true
+
+[[proxy]]
+backend = "http://127.0.0.1:8081/workers"
+no_system_proxy = true
+
+[[proxy]]
+backend = "http://127.0.0.1:8081/console/auth/config"
+no_system_proxy = true
+
+[[proxy]]
+backend = "http://127.0.0.1:8081/swagger-ui/"
+no_system_proxy = true
+
+[[proxy]]
+backend = "http://127.0.0.1:8081/openapi.yaml"
+no_system_proxy = true

@@ -152,3 +152,6 @@ certs/
 *.jks
 *.key
 *.jwk
+
+# Generated browser bundles
+kram-console/dist/

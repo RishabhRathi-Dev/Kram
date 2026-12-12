@@ -7,6 +7,7 @@ import io.kram.engine.domain.MigrationPlan;
 import io.kram.engine.domain.MigrationPreview;
 import io.kram.engine.domain.PublicationMode;
 import io.kram.engine.domain.DefinitionRevision;
+import io.kram.engine.domain.WorkflowDraft;
 import java.util.List;
 import java.util.Set;
 import java.time.Duration;
@@ -18,6 +19,17 @@ import java.util.UUID;
 public interface WorkflowOperations extends TaskOperations {
     Workflow submit(WorkflowDefinition definition);
     Workflow submit(WorkflowDefinition definition, Actor actor);
+    /** Publish revision 1 without creating or scheduling a workflow instance. */
+    WorkflowDefinition register(WorkflowDefinition definition, Actor actor);
+    /** Current definitions ordered by name in Unicode codepoint order; after is exclusive. */
+    List<WorkflowDefinition> definitions(String after, int limit);
+    WorkflowDefinition definition(String name);
+    /** Draft UUID cursor is exclusive; pages contain at most 1..1000 records. */
+    List<WorkflowDraft> drafts(UUID after, int limit);
+    WorkflowDraft draft(UUID id);
+    WorkflowDraft createDraft(String name, String definitionJson, String editorJson, Actor actor);
+    WorkflowDraft updateDraft(UUID id, long expectedVersion, String name, String definitionJson, String editorJson, Actor actor);
+    void deleteDraft(UUID id, long expectedVersion, Actor actor);
     WorkflowDefinition publish(WorkflowDefinition definition, MigrationPlan mapping, Actor actor);
     WorkflowDefinition publish(WorkflowDefinition definition, MigrationPlan mapping, PublicationMode mode, Actor actor);
     /** A null mapping requests a conservative suggested mapping for review. */

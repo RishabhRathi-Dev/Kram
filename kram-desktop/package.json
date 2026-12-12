@@ -1,0 +1,7 @@
+{
+  "name": "kram-desktop-packaging",
+  "private": true,
+  "version": "0.1.0",
+  "devDependencies": {"@tauri-apps/cli": "2.11.4"},
+  "scripts": {"tauri": "tauri"}
+}

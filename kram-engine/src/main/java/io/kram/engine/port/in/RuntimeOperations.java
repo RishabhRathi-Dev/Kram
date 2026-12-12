@@ -13,5 +13,6 @@ public interface RuntimeOperations extends RuntimeQueries, AuthenticatedTaskOper
     Optional<TaskAssignment> claimRegistered(UUID workflowId, String workerId, long generation, Duration lease);
     WorkflowSchedule schedule(String definitionName, String cron, String zone, Instant at, Actor actor);
     WorkflowSchedule disableSchedule(UUID id, long version);
+    WorkflowSchedule updateSchedule(UUID id, long expectedVersion, String cron, String zone, Instant at, boolean enabled, Actor actor);
     void tickBatch();
 }

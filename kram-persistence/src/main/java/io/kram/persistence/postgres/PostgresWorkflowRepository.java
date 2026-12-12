@@ -16,28 +16,46 @@ public final class PostgresWorkflowRepository implements RuntimeRepository {
     private final DataSource source;
     private final JsonCodec json = new JsonCodec();
     @FunctionalInterface private interface SqlWork<T> { T run(Connection connection) throws SQLException; }
+    private record SchemaMigration(int version, String sql, String checksum) { }
 
     public PostgresWorkflowRepository(DataSource source) { this.source = Objects.requireNonNull(source); }
 
     /** Versioned, checksum-verified schema installation; serialized across server startups. */
     public void migrateSchema() {
-        final String migration;
-        try (var input = getClass().getResourceAsStream("/db/V1__runtime.sql")) {
-            if (input == null) throw new IllegalStateException("Missing schema migration");
-            migration = new String(input.readAllBytes(), StandardCharsets.UTF_8).replace("\r\n", "\n");
-        } catch (java.io.IOException failure) { throw new PersistenceException("Cannot read migration", failure); }
+        var migrations = List.of(migration(1, "/db/V1__runtime.sql"), migration(2, "/db/V2__workflow_drafts.sql"));
         tx(c -> {
             execute(c, "SELECT pg_advisory_xact_lock(12001,1)");
             execute(c, "CREATE TABLE IF NOT EXISTS kram_schema_versions(version integer PRIMARY KEY, checksum text NOT NULL)");
-            var existing = scalar(c, "SELECT checksum FROM kram_schema_versions WHERE version=1");
-            if (existing.isPresent()) {
-                if (!existing.get().equals(hash(migration))) throw new IllegalStateException("Schema migration checksum mismatch");
-                return null;
+            int applied = 0;
+            try (var statement = c.prepareStatement("SELECT version,checksum FROM kram_schema_versions ORDER BY version");
+                 var versions = statement.executeQuery()) {
+                while (versions.next()) {
+                    int version = versions.getInt(1);
+                    if (version != applied + 1 || version > migrations.size()) {
+                        throw new IllegalStateException("Unsupported or nonconsecutive schema version: " + version);
+                    }
+                    if (!versions.getString(2).equals(migrations.get(version - 1).checksum())) {
+                        throw new IllegalStateException("Schema migration checksum mismatch at version " + version);
+                    }
+                    applied = version;
+                }
             }
-            for (var statement : migration.split(";")) if (!statement.isBlank()) execute(c, statement);
-            execute(c, "INSERT INTO kram_schema_versions VALUES(1,?)", hash(migration));
+            // All applied checksums are verified before any pending DDL; the whole upgrade is atomic.
+            for (var migration : migrations.subList(applied, migrations.size())) {
+                for (var statement : migration.sql().split(";")) if (!statement.isBlank()) execute(c, statement);
+                execute(c, "INSERT INTO kram_schema_versions VALUES(?,?)", migration.version(), migration.checksum());
+            }
             return null;
         });
+    }
+
+    private SchemaMigration migration(int version, String resource) {
+        try (var input = getClass().getResourceAsStream(resource)) {
+            if (input == null) throw new IllegalStateException("Missing schema migration: " + resource);
+            // Retain the original V1 normalization/checksum contract for existing installations.
+            var sql = new String(input.readAllBytes(), StandardCharsets.UTF_8).replace("\r\n", "\n");
+            return new SchemaMigration(version, sql, hash(sql));
+        } catch (java.io.IOException failure) { throw new PersistenceException("Cannot read migration", failure); }
     }
 
     private <T> T tx(SqlWork<T> work) {
@@ -85,6 +103,42 @@ public final class PostgresWorkflowRepository implements RuntimeRepository {
         return scalar(c, "SELECT data::text FROM kram_definitions WHERE name=?", name).map(s -> json.read(s, WorkflowDefinition.class));
     }
     @Override public Optional<WorkflowDefinition> definition(String name) { return tx(c -> definition(c, name)); }
+    @Override public List<WorkflowDefinition> definitions(String after, int limit) {
+        pageLimit(limit);
+        return tx(c -> after == null
+                ? query(c, WorkflowDefinition.class, "SELECT data::text FROM kram_definitions ORDER BY name COLLATE \"C\" LIMIT ?", limit)
+                : query(c, WorkflowDefinition.class, "SELECT data::text FROM kram_definitions WHERE name COLLATE \"C\">? ORDER BY name COLLATE \"C\" LIMIT ?", after, limit));
+    }
+    @Override public List<WorkflowDraft> drafts(UUID after, int limit) {
+        pageLimit(limit);
+        return tx(c -> after == null
+                ? query(c, WorkflowDraft.class, "SELECT data::text FROM kram_drafts ORDER BY id LIMIT ?", limit)
+                : query(c, WorkflowDraft.class, "SELECT data::text FROM kram_drafts WHERE id>? ORDER BY id LIMIT ?", after, limit));
+    }
+    @Override public Optional<WorkflowDraft> draft(UUID id) {
+        Objects.requireNonNull(id);
+        return tx(c -> scalar(c, "SELECT data::text FROM kram_drafts WHERE id=?", id).map(s -> json.read(s, WorkflowDraft.class)));
+    }
+    @Override public boolean insertDraft(WorkflowDraft draft) {
+        if (draft.version() != 0) throw new IllegalArgumentException("New draft must be version zero");
+        return tx(c -> execute(c, "INSERT INTO kram_drafts(id,version,name,data) VALUES(?,?,?,?::jsonb) ON CONFLICT DO NOTHING",
+                draft.id(), draft.version(), draft.name(), json.write(draft)) == 1);
+    }
+    @Override public boolean updateDraft(long expectedVersion, WorkflowDraft replacement) {
+        if (expectedVersion < 0 || expectedVersion == Long.MAX_VALUE || replacement.version() != expectedVersion + 1) {
+            throw new IllegalArgumentException("Draft version must increment");
+        }
+        return tx(c -> execute(c, "UPDATE kram_drafts SET version=?,name=?,data=?::jsonb WHERE id=? AND version=?",
+                replacement.version(), replacement.name(), json.write(replacement), replacement.id(), expectedVersion) == 1);
+    }
+    @Override public boolean deleteDraft(UUID id, long expectedVersion) {
+        Objects.requireNonNull(id);
+        if (expectedVersion < 0) throw new IllegalArgumentException("Invalid expected draft version");
+        return tx(c -> execute(c, "DELETE FROM kram_drafts WHERE id=? AND version=?", id, expectedVersion) == 1);
+    }
+    private static void pageLimit(int limit) {
+        if (limit < 1 || limit > 1000) throw new IllegalArgumentException("Limit must be 1..1000");
+    }
     @Override public List<DefinitionRevision> history(String name) {
         return tx(c -> history(c, name));
     }
@@ -95,16 +149,34 @@ public final class PostgresWorkflowRepository implements RuntimeRepository {
         return tx(c -> scalar(c, "SELECT data::text FROM kram_workflows WHERE id=?", id).map(s -> json.read(s, Workflow.class)));
     }
 
+    @Override public boolean register(WorkflowDefinition definition, Actor actor, Instant now) {
+        Objects.requireNonNull(definition);
+        Objects.requireNonNull(actor);
+        Objects.requireNonNull(now);
+        if (definition.revision() != 1) throw new IllegalArgumentException("First definition must be revision 1");
+        return tx(c -> {
+            familyLock(c, definition.name());
+            if (definition(c, definition.name()).isPresent()) return false;
+            register(c, definition, actor, now);
+            return true;
+        });
+    }
+
+    /** Caller holds the family lock and has checked that no current definition exists. */
+    private void register(Connection c, WorkflowDefinition definition, Actor actor, Instant now) throws SQLException {
+        if (definition.revision() != 1) throw new IllegalArgumentException("First definition must be revision 1");
+        execute(c, "INSERT INTO kram_definitions VALUES(?,?,?::jsonb)", definition.name(), 1, json.write(definition));
+        var revision = new DefinitionRevision(definition, null, actor, now);
+        execute(c, "INSERT INTO kram_definition_revisions VALUES(?,?,?::jsonb)", definition.name(), 1, json.write(revision));
+    }
+
     @Override public boolean insert(Workflow workflow) { return tx(c -> insert(c, workflow)); }
     private boolean insert(Connection c, Workflow workflow) throws SQLException {
         familyLock(c, workflow.definition().name());
         if (scalar(c, "SELECT id::text FROM kram_workflows WHERE id=?", workflow.id()).isPresent()) return false;
         var existing = definition(c, workflow.definition().name());
         if (existing.isEmpty()) {
-            if (workflow.definition().revision() != 1) throw new IllegalArgumentException("First definition must be revision 1");
-            execute(c, "INSERT INTO kram_definitions VALUES(?,?,?::jsonb)", workflow.definition().name(), 1, json.write(workflow.definition()));
-            var revision = new DefinitionRevision(workflow.definition(), null, workflow.auditTrail().getFirst().actor(), workflow.createdAt());
-            execute(c, "INSERT INTO kram_definition_revisions VALUES(?,?,?::jsonb)", workflow.definition().name(), 1, json.write(revision));
+            register(c, workflow.definition(), workflow.auditTrail().getFirst().actor(), workflow.createdAt());
         } else if (!existing.get().equals(workflow.definition())) throw new IllegalArgumentException("Submission requires the current definition; publish changes with a migration");
         execute(c, "INSERT INTO kram_workflows VALUES(?,?,?,?,?,?::jsonb)", workflow.id(), workflow.definition().name(),
                 workflow.definition().revision(), workflow.version(), workflow.status().name(), json.write(workflow));
@@ -254,6 +326,16 @@ public final class PostgresWorkflowRepository implements RuntimeRepository {
     @Override public List<Workflow> scanActive(UUID after, int limit) {
         if (limit < 1 || limit > 1000) throw new IllegalArgumentException("Limit must be 1..1000");
         return tx(c -> query(c, Workflow.class, "SELECT data::text FROM kram_workflows WHERE status IN ('CREATED','RUNNING','COMPENSATING') AND (?::uuid IS NULL OR id>?::uuid) ORDER BY id LIMIT ?", after, after, limit));
+    }
+
+    @Override public List<Workflow> scanWorkflows(UUID after, int limit, String name, WorkflowStatus status) {
+        if (limit < 1 || limit > 1000) throw new IllegalArgumentException("Limit must be 1..1000");
+        return tx(c -> query(c, Workflow.class, "SELECT data::text FROM kram_workflows WHERE (?::uuid IS NULL OR id>?::uuid) AND (?::text IS NULL OR name=?) AND (?::text IS NULL OR status=?) ORDER BY id LIMIT ?",
+                after, after, name, name, status == null ? null : status.name(), status == null ? null : status.name(), limit));
+    }
+    @Override public List<WorkflowSchedule> schedules(UUID after, int limit) {
+        if (limit < 1 || limit > 1000) throw new IllegalArgumentException("Limit must be 1..1000");
+        return tx(c -> query(c, WorkflowSchedule.class, "SELECT data::text FROM kram_schedules WHERE (?::uuid IS NULL OR id>?::uuid) ORDER BY id LIMIT ?", after, after, limit));
     }
 
     @Override public List<OutboxDelivery> leaseOutbox(int limit, Duration duration, Instant now) {
