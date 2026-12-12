@@ -185,6 +185,9 @@ impl OfflineRuntime {
         if !password_file.exists() {
             crate::private_write(&password_file, crate::random_secret()?.as_bytes())?;
         }
+        // A previous elevated attempt may have left an owner-group-only DACL.
+        // Grant the retained account SID before initdb switches to its restricted token.
+        crate::protect_private_file(&password_file)?;
         if !database.join("PG_VERSION").exists() {
             initialize_database(
                 crate::hidden_command(&self.executable("postgres", "initdb"))

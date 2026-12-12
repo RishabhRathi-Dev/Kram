@@ -47,9 +47,9 @@ separate actions. Operator credentials never belong in drafts or exported bundle
    Closing the window stopped PostgreSQL. The bundled-runtime smoke test covers
    durable restart, encrypted backup/restore, wrong-passphrase preservation,
    Windows resource paths, and execution without a host Java installation.
-   Thirteen native tests cover trust boundaries and crash recovery at every
-   restore rename boundary. Windows portable and offline NSIS distributions are
-   built by `scripts/package-desktop.py`; binaries stay outside Git.
+   Native tests cover trust boundaries, current-user Windows permissions, and
+   crash recovery at every restore rename boundary. Windows portable and offline
+   NSIS distributions are built by `scripts/package-desktop.py`; binaries stay outside Git.
 
 ## Deployment verification
 
