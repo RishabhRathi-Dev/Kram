@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Number, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 /// Keep duration representation lossless: the API accepts ISO strings and seconds.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -85,7 +85,7 @@ pub struct Definition {
     pub concurrency_limit: i32,
     pub revision: i32,
     #[serde(default)]
-    pub graph: Option<Value>,
+    pub graph: Option<RoutedGraph>,
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
 }
@@ -94,13 +94,10 @@ impl Definition {
     pub fn import(json: &str) -> Result<Self, String> {
         let definition: Self = serde_json::from_str(json)
             .map_err(|error| format!("Could not import definition: {error}"))?;
-        if definition.graph.is_some() {
-            return Err("This editor supports dependency DAGs. Routed graphs with outcomes and loops are not yet editable; your current draft has been kept.".into());
-        }
         Ok(definition)
     }
 
-    pub fn rename_task(&mut self, index: usize, task: Task) -> Result<(), String> {
+    pub fn rename_task(&mut self, index: usize, mut task: Task) -> Result<(), String> {
         if task.id.trim().is_empty() {
             return Err("Task ID is required.".into());
         }
@@ -113,12 +110,21 @@ impl Definition {
             return Err("Another task already uses this ID.".into());
         }
         let old = self.tasks[index].id.clone();
+        for dependency in &mut task.dependencies {
+            if *dependency == old {
+                *dependency = task.id.clone();
+            }
+        }
         for other in &mut self.tasks {
             for dependency in &mut other.dependencies {
                 if *dependency == old {
                     *dependency = task.id.clone();
                 }
             }
+        }
+        if let Some(graph) = &mut self.graph {
+            graph.rename_node(&old, &task.id);
+            task.dependencies.clear();
         }
         self.tasks[index] = task;
         Ok(())
@@ -129,6 +135,157 @@ impl Definition {
         for task in &mut self.tasks {
             task.dependencies.retain(|id| *id != removed.id);
         }
+        if let Some(graph) = &mut self.graph {
+            graph.remove_node(&removed.id);
+        }
+    }
+
+    /// Conversion is explicit: the editor keeps all dependency links as default routes.
+    pub fn enable_routing(&mut self) {
+        if self.graph.is_some() {
+            return;
+        }
+        let edges = self
+            .tasks
+            .iter()
+            .flat_map(|task| {
+                task.dependencies
+                    .iter()
+                    .map(|from| RouteEdge::new(from.clone(), "default".into(), task.id.clone()))
+            })
+            .collect::<Vec<_>>();
+        let entry = self
+            .tasks
+            .iter()
+            .find(|task| task.dependencies.is_empty())
+            .map(|task| task.id.clone())
+            .unwrap_or_default();
+        let sink = self
+            .tasks
+            .iter()
+            .find(|task| !edges.iter().any(|edge| edge.from == task.id))
+            .map(|task| task.id.clone())
+            .unwrap_or_default();
+        for task in &mut self.tasks {
+            task.dependencies.clear();
+        }
+        self.graph = Some(RoutedGraph {
+            entry,
+            sink,
+            edges,
+            fork_joins: BTreeMap::new(),
+            max_visits: 10_000,
+            extra: BTreeMap::new(),
+        });
+    }
+
+    /// Named routes or loops cannot be represented by dependency joins without loss.
+    pub fn use_dependencies(&mut self) -> Result<(), String> {
+        let Some(graph) = &self.graph else {
+            return Ok(());
+        };
+        if graph.edges.iter().any(|edge| edge.outcome != "default") {
+            return Err("Named outcomes cannot become dependency joins. Keep routed execution or change the routes explicitly first.".into());
+        }
+        let mut resolved = BTreeSet::new();
+        for _ in 0..self.tasks.len() {
+            for task in &self.tasks {
+                if graph
+                    .edges
+                    .iter()
+                    .filter(|edge| edge.to == task.id)
+                    .all(|edge| resolved.contains(&edge.from))
+                {
+                    resolved.insert(task.id.clone());
+                }
+            }
+        }
+        if resolved.len() != self.tasks.len() {
+            return Err("Loops cannot become dependency joins. Remove the loop explicitly before converting.".into());
+        }
+        for task in &mut self.tasks {
+            task.dependencies = graph
+                .edges
+                .iter()
+                .filter(|edge| edge.to == task.id)
+                .map(|edge| edge.from.clone())
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect();
+        }
+        self.graph = None;
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RouteEdge {
+    pub from: String,
+    pub outcome: String,
+    pub to: String,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, Value>,
+}
+
+impl RouteEdge {
+    pub fn new(from: String, outcome: String, to: String) -> Self {
+        Self {
+            from,
+            outcome,
+            to,
+            extra: BTreeMap::new(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RoutedGraph {
+    pub entry: String,
+    pub sink: String,
+    pub edges: Vec<RouteEdge>,
+    pub fork_joins: BTreeMap<String, String>,
+    pub max_visits: i64,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, Value>,
+}
+
+impl RoutedGraph {
+    fn rename_node(&mut self, old: &str, new: &str) {
+        if self.entry == old {
+            self.entry = new.into();
+        }
+        if self.sink == old {
+            self.sink = new.into();
+        }
+        for edge in &mut self.edges {
+            if edge.from == old {
+                edge.from = new.into();
+            }
+            if edge.to == old {
+                edge.to = new.into();
+            }
+        }
+        if let Some(join) = self.fork_joins.remove(old) {
+            self.fork_joins.insert(new.into(), join);
+        }
+        for join in self.fork_joins.values_mut() {
+            if join == old {
+                *join = new.into();
+            }
+        }
+    }
+
+    fn remove_node(&mut self, id: &str) {
+        if self.entry == id {
+            self.entry.clear();
+        }
+        if self.sink == id {
+            self.sink.clear();
+        }
+        self.edges.retain(|edge| edge.from != id && edge.to != id);
+        self.fork_joins
+            .retain(|fork, join| fork != id && join != id);
     }
 }
 
@@ -160,8 +317,24 @@ impl Draft {
 
     pub fn arrange(&mut self) {
         let mut levels: BTreeMap<String, usize> = BTreeMap::new();
+        if let Some(graph) = &self.definition.graph {
+            let mut pending = VecDeque::from([(graph.entry.clone(), 0usize)]);
+            while let Some((node, level)) = pending.pop_front() {
+                if levels.contains_key(&node) {
+                    continue;
+                }
+                levels.insert(node.clone(), level);
+                for edge in graph.edges.iter().filter(|edge| edge.from == node) {
+                    pending.push_back((edge.to.clone(), level + 1));
+                }
+            }
+        }
         // Bounded even for a draft containing a cycle; the server validates semantics.
-        for _ in 0..self.definition.tasks.len() {
+        for _ in 0..if self.definition.graph.is_none() {
+            self.definition.tasks.len()
+        } else {
+            0
+        } {
             for task in &self.definition.tasks {
                 if !levels.contains_key(&task.id)
                     && task.dependencies.iter().all(|id| levels.contains_key(id))
@@ -285,11 +458,81 @@ mod tests {
     }
 
     #[test]
-    fn routed_graph_is_rejected_without_silent_loss() {
-        assert!(
-            Definition::import(include_str!("../../examples/parallel-loop.json"))
-                .unwrap_err()
-                .contains("Routed graphs")
+    fn routed_graph_round_trip_preserves_loops_outcomes_and_joins() {
+        let input = include_str!("../../examples/parallel-loop.json");
+        let definition = Definition::import(input).unwrap();
+        assert_eq!(
+            serde_json::to_value(&definition).unwrap(),
+            serde_json::from_str::<Value>(input).unwrap()
         );
+        let draft = Draft::new(definition);
+        assert_eq!(draft.positions.len(), 5);
+        assert!(draft.positions["finish"].x > draft.positions["fork"].x);
+    }
+
+    #[test]
+    fn rename_routed_nodes_updates_endpoints_edges_and_join_references() {
+        let mut definition =
+            Definition::import(include_str!("../../examples/parallel-loop.json")).unwrap();
+        let mut task = definition.tasks[0].clone();
+        task.id = "begin".into();
+        definition.rename_task(0, task).unwrap();
+        let graph = definition.graph.as_ref().unwrap();
+        assert_eq!(graph.entry, "begin");
+        assert_eq!(graph.fork_joins["begin"], "review");
+        assert!(
+            graph
+                .edges
+                .iter()
+                .all(|edge| edge.from != "fork" && edge.to != "fork")
+        );
+        let mut task = definition.tasks[3].clone();
+        task.id = "decision".into();
+        definition.rename_task(3, task).unwrap();
+        assert_eq!(
+            definition.graph.as_ref().unwrap().fork_joins["begin"],
+            "decision"
+        );
+    }
+
+    #[test]
+    fn removing_routed_node_clears_references_without_choosing_new_endpoints() {
+        let mut definition =
+            Definition::import(include_str!("../../examples/parallel-loop.json")).unwrap();
+        definition.remove_task(0);
+        let graph = definition.graph.unwrap();
+        assert_eq!(graph.entry, "");
+        assert!(graph.fork_joins.is_empty());
+        assert!(
+            graph
+                .edges
+                .iter()
+                .all(|edge| edge.from != "fork" && edge.to != "fork")
+        );
+    }
+
+    #[test]
+    fn dependency_conversion_retains_links_and_refuses_outcome_or_loop_loss() {
+        let mut definition = Definition::import(DIAMOND).unwrap();
+        let original = definition.clone();
+        definition.enable_routing();
+        assert!(
+            definition
+                .tasks
+                .iter()
+                .all(|task| task.dependencies.is_empty())
+        );
+        assert_eq!(definition.graph.as_ref().unwrap().edges.len(), 4);
+        definition.use_dependencies().unwrap();
+        assert_eq!(definition, original);
+        let mut routed =
+            Definition::import(include_str!("../../examples/parallel-loop.json")).unwrap();
+        let original = routed.clone();
+        assert!(routed.use_dependencies().is_err());
+        assert_eq!(routed, original);
+        for edge in &mut routed.graph.as_mut().unwrap().edges {
+            edge.outcome = "default".into();
+        }
+        assert!(routed.use_dependencies().unwrap_err().contains("Loops"));
     }
 }

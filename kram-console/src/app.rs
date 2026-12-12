@@ -6,11 +6,52 @@ use wasm_bindgen_futures::{JsFuture, spawn_local};
 
 const DRAFT_KEY: &str = "kram.console.draft.v1";
 const DIAMOND: &str = include_str!("../../examples/diamond.json");
+const PARALLEL_LOOP: &str = include_str!("../../examples/parallel-loop.json");
 
 #[derive(Clone)]
-struct Published {
-    source: Definition,
-    canonical: Definition,
+pub struct Published {
+    pub source: Definition,
+    pub canonical: Definition,
+}
+
+/// Shared editor boundary for catalog, drafts, authentication, and operations panels.
+#[derive(Clone, Copy)]
+pub struct EditorContext {
+    pub epoch: RwSignal<u64>,
+    pub draft: RwSignal<Draft>,
+    pub published: RwSignal<Option<Published>>,
+    pub selected: RwSignal<Option<usize>>,
+    pub pending: RwSignal<bool>,
+    pub busy: RwSignal<bool>,
+    pub token: RwSignal<String>,
+    pub notice: RwSignal<String>,
+    pub validated: RwSignal<Option<Definition>>,
+    pub validation: RwSignal<Validation>,
+    pub validation_source: RwSignal<Option<Definition>>,
+    pub last_run: RwSignal<Option<String>>,
+}
+
+impl EditorContext {
+    pub fn load_draft(self, draft: Draft) {
+        self.epoch.update(|epoch| *epoch = epoch.wrapping_add(1));
+        self.busy.set(false);
+        self.selected.set(None);
+        self.draft.set(draft);
+        self.published.set(None);
+        self.pending.set(false);
+        self.validated.set(None);
+        self.validation.set(Validation::default());
+        self.validation_source.set(None);
+        self.last_run.set(None);
+    }
+
+    pub fn load_published(self, definition: Definition) {
+        self.load_draft(Draft::new(definition.clone()));
+        self.published.set(Some(Published {
+            source: definition.clone(),
+            canonical: definition,
+        }));
+    }
 }
 
 fn storage() -> Result<web_sys::Storage, String> {
@@ -51,16 +92,26 @@ pub fn App() -> impl IntoView {
     let published = RwSignal::new(None::<Published>);
     let json_text = RwSignal::new(String::new());
     let last_run = RwSignal::new(None::<String>);
+    let epoch = RwSignal::new(0u64);
+    let editor = EditorContext {
+        epoch,
+        draft,
+        published,
+        selected,
+        pending,
+        busy,
+        token,
+        notice,
+        validated,
+        validation,
+        validation_source,
+        last_run,
+    };
+    provide_context(editor);
 
     let import = move |text: String| match Definition::import(&text) {
         Ok(definition) => {
-            selected.set(None);
-            draft.set(Draft::new(definition));
-            validated.set(None);
-            validation.set(Validation::default());
-            published.set(None);
-            last_run.set(None);
-            pending.set(false);
+            editor.load_draft(Draft::new(definition));
             notice.set(
                 "Imported. Select a task to edit its properties, then validate on the server."
                     .into(),
@@ -71,12 +122,17 @@ pub fn App() -> impl IntoView {
 
     let validate = move |_| {
         let candidate = draft.get_untracked().definition;
+        let request_epoch = epoch.get_untracked();
         let client = ApiClient::new(token.get_untracked());
         busy.set(true);
         validated.set(None);
         notice.set("Validating with Kram…".into());
         spawn_local(async move {
-            match client.validate(&candidate).await {
+            let response = client.validate(&candidate).await;
+            if epoch.get_untracked() != request_epoch {
+                return;
+            }
+            match response {
                 Ok(result) if draft.get_untracked().definition == candidate => {
                     validation_source.set(Some(candidate.clone()));
                     if result.valid {
@@ -101,11 +157,16 @@ pub fn App() -> impl IntoView {
 
     let publish = move |_| {
         let candidate = draft.get_untracked().definition;
+        let request_epoch = epoch.get_untracked();
         let client = ApiClient::new(token.get_untracked());
         busy.set(true);
         notice.set("Publishing revision 1…".into());
         spawn_local(async move {
-            match client.publish(&candidate).await {
+            let response = client.publish(&candidate).await;
+            if epoch.get_untracked() != request_epoch {
+                return;
+            }
+            match response {
                 Ok(canonical) => {
                     published.set(Some(Published {
                         source: candidate,
@@ -126,11 +187,16 @@ pub fn App() -> impl IntoView {
         let Some(release) = published.get_untracked() else {
             return;
         };
+        let request_epoch = epoch.get_untracked();
         let client = ApiClient::new(token.get_untracked());
         busy.set(true);
         notice.set("Starting a run of the published definition…".into());
         spawn_local(async move {
-            match client.run(&release.canonical).await {
+            let response = client.run(&release.canonical).await;
+            if epoch.get_untracked() != request_epoch {
+                return;
+            }
+            match response {
                 Ok(result) => {
                     let id = result
                         .get("id")
@@ -167,12 +233,13 @@ pub fn App() -> impl IntoView {
                 <label class="concurrency">"Concurrency"<input type="number" min="1" aria-label="Concurrency limit" disabled=move || busy.get() prop:value=move || draft.get().definition.concurrency_limit on:input=move |event| { draft.update(|draft| draft.definition.concurrency_limit = event_target_value(&event).parse().unwrap_or(0)); validated.set(None); }/></label>
                 <div class="revision"><span>"Revision"</span><strong>{move || format!("v{}", draft.get().definition.revision)}</strong></div>
                 <div class="publish-actions">
-                    <button class="secondary" disabled=move || busy.get() || pending.get() || token.get().trim().is_empty() on:click=validate>"1  Validate"</button>
-                    <button class="primary" disabled=move || busy.get() || pending.get() || token.get().trim().is_empty() || draft.get().definition.revision != 1 || validated.get().as_ref() != Some(&draft.get().definition) || published.get().is_some() on:click=publish>"2  Publish"</button>
-                    <button class="run-button" disabled=move || busy.get() || pending.get() || token.get().trim().is_empty() || !published.get().is_some_and(|release| release.source == draft.get().definition) on:click=run>"▷  Run"</button>
+                    <button class="secondary" disabled=move || busy.get() || pending.get() || !ApiClient::available(&token.get()) on:click=validate>"1  Validate"</button>
+                    <button class="primary" disabled=move || busy.get() || pending.get() || !ApiClient::available(&token.get()) || draft.get().definition.revision != 1 || validated.get().as_ref() != Some(&draft.get().definition) || published.get().is_some() on:click=publish>"2  Publish"</button>
+                    <button class="run-button" disabled=move || busy.get() || pending.get() || !ApiClient::available(&token.get()) || !published.get().is_some_and(|release| release.source == draft.get().definition) on:click=run>"▷  Run"</button>
                 </div>
             </section>
 
+            <crate::workspace::WorkspacePanel/>
             <div class="editor-shell">
                 <section class="canvas-panel" aria-label="Workflow graph">
                     <div class="canvas-toolbar"><div><span class="panel-title">"Workflow canvas"</span><span class="count">{move || format!("{} tasks", draft.get().definition.tasks.len())}</span></div>
@@ -208,10 +275,13 @@ pub fn App() -> impl IntoView {
                 </aside>
             </div>
 
+            <crate::routing::RoutingEditor/>
+            <crate::evolution::EvolutionPanel/>
+
             <section class="feedback" aria-live="polite" aria-busy=move || busy.get()>
                 <span class="feedback-icon">{move || if busy.get() { "◌" } else if validated.get().is_some() || published.get().is_some() { "✓" } else { "i" }}</span>
                 <div><p>{move || notice.get()}</p><Show when=move || pending.get()><p class="hint">"Apply or discard task changes before selecting another task, importing, saving, or publishing."</p></Show>
-                <Show when=move || published.get().is_some_and(|release| release.source != draft.get().definition)><p class="hint">"This draft differs from its published revision. Restore the published draft to run it, or import a new definition to publish another workflow."</p><button class="text-button" disabled=move || busy.get() on:click=move |_| { if let Some(release) = published.get_untracked() { selected.set(None); pending.set(false); draft.set(Draft::new(release.source)); validated.set(None); } }>"Restore published draft"</button></Show>
+                <Show when=move || published.get().is_some_and(|release| release.source != draft.get().definition)><p class="hint">"This draft differs from its published revision. Use Edit next revision and preview to release changes, or restore the published draft to run it."</p><button class="text-button" disabled=move || busy.get() on:click=move |_| { if let Some(release) = published.get_untracked() { selected.set(None); pending.set(false); draft.set(Draft::new(release.source)); validated.set(None); } }>"Restore published draft"</button></Show>
                 {move || if validation_source.get().as_ref() == Some(&draft.get().definition) { validation.get().issues } else { vec![] }.into_iter().map(|issue| view! { <p class="issue"><strong>{issue.task_id.unwrap_or_else(|| "Workflow".into())}</strong>" · "{issue.path}" — "{issue.message}</p> }).collect_view()}
                 {move || last_run.get().map(|id| view! { <p class="run-receipt">"Latest run: "<code>{id}</code>" · Each click on Run starts a new instance."</p> })}
                 </div>
@@ -224,7 +294,7 @@ pub fn App() -> impl IntoView {
                 }>"Save local draft"</button>
                 <button class="small-button" disabled=move || pending.get() || busy.get() on:click=move |_| {
                     let result = storage().and_then(|storage| storage.get_item(DRAFT_KEY).map_err(|_| "Could not read local storage.".to_owned())).and_then(|value| value.ok_or_else(|| "No saved draft in this browser yet.".to_owned())).and_then(|value| serde_json::from_str::<Draft>(&value).map_err(|_| "The saved draft could not be read.".to_owned()));
-                    match result { Ok(saved) if saved.definition.graph.is_none() && saved.zoom.is_finite() && saved.zoom > 0.0 => { selected.set(None); draft.set(saved); validated.set(None); published.set(None); validation.set(Validation::default()); last_run.set(None); notice.set("Local draft loaded. Validate before publishing.".into()); }, Ok(_) => notice.set("The saved draft uses an unsupported graph or viewport.".into()), Err(error) => notice.set(error) }
+                    match result { Ok(saved) if saved.zoom.is_finite() && saved.zoom > 0.0 => { editor.load_draft(saved); notice.set("Local draft loaded. Validate before publishing.".into()); }, Ok(_) => notice.set("The saved draft has an invalid viewport.".into()), Err(error) => notice.set(error) }
                 }>"Load local draft"</button>
                 <button class="small-button" disabled=move || pending.get() on:click=move |_| { if let Err(error) = export(&draft.get_untracked().definition) { notice.set(error); } }>"Export JSON ↓"</button></div>
                 <span>"Layout stays in your draft. Published definitions contain only workflow behavior."</span>
@@ -237,15 +307,17 @@ pub fn App() -> impl IntoView {
                         let input: web_sys::HtmlInputElement = event_target(&event);
                         if let Some(file) = input.files().and_then(|files| files.get(0)) {
                             if file.size() > 2_000_000.0 { notice.set("Import a JSON file smaller than 2 MB.".into()); return; }
+                            let request_epoch = epoch.get_untracked();
                             busy.set(true);
-                            spawn_local(async move { match JsFuture::from(file.text()).await { Ok(text) => import(text.as_string().unwrap_or_default()), Err(_) => notice.set("Could not read the selected file.".into()) } busy.set(false); });
+                            spawn_local(async move { let result = JsFuture::from(file.text()).await; if epoch.try_get_untracked() != Some(request_epoch) { return; } match result { Ok(text) => import(text.as_string().unwrap_or_default()), Err(_) => notice.set("Could not read the selected file.".into()) } busy.set(false); });
                         }
                         input.set_value("");
                     }/></label>
                     <button class="text-button" disabled=move || pending.get() || busy.get() on:click=move |_| import(DIAMOND.into())>"Load diamond example"</button>
+                    <button class="text-button" disabled=move || pending.get() || busy.get() on:click=move |_| import(PARALLEL_LOOP.into())>"Load parallel loop example"</button>
                 </div></div>
             </details>
-            <footer>"Kram workflow designer"<span>"Dependency DAGs · First-revision publication"</span></footer>
+            <footer>"Kram workflow designer"<span>"Dependency DAGs · Routed graphs · Reviewed revisions"</span></footer>
         </main>
     }
 }
@@ -259,7 +331,7 @@ fn Graph(
 ) -> impl IntoView {
     let drag = RwSignal::new(None::<(String, f64, f64, Point)>);
     view! {
-        <svg class="graph" viewBox="0 0 950 480" role="img" aria-label="Workflow dependency graph" on:mouseup=move |_| drag.set(None) on:mouseleave=move |_| drag.set(None) on:mousemove=move |event| {
+        <svg class="graph" viewBox="0 0 950 480" role="img" aria-label="Workflow graph" on:mouseup=move |_| drag.set(None) on:mouseleave=move |_| drag.set(None) on:mousemove=move |event| {
             if let Some((id, start_x, start_y, point)) = drag.get_untracked() {
                 let element: web_sys::Element = event.current_target().unwrap().unchecked_into();
                 let rect = element.get_bounding_client_rect();
@@ -272,11 +344,14 @@ fn Graph(
             <g transform=move || { let state = draft.get(); format!("translate({} {}) scale({})", state.pan.x, state.pan.y, state.zoom) }>
                 {move || {
                     let state = draft.get();
-                    state.definition.tasks.iter().flat_map(|task| task.dependencies.iter().filter_map(|dependency| {
-                        let from = state.positions.get(dependency)?;
-                        let to = state.positions.get(&task.id)?;
-                        Some(view! { <path class="edge" d=format!("M {} {} C {} {}, {} {}, {} {}", from.x + 182.0, from.y + 39.0, from.x + 215.0, from.y + 39.0, to.x - 33.0, to.y + 39.0, to.x - 4.0, to.y + 39.0) marker-end="url(#arrow)"/> })
-                    })).collect_view()
+                    let routed = state.definition.graph.is_some();
+                    let edges = state.definition.graph.as_ref().map(|graph| graph.edges.clone()).unwrap_or_else(|| state.definition.tasks.iter().flat_map(|task| task.dependencies.iter().map(|dependency| crate::model::RouteEdge::new(dependency.clone(), "default".into(), task.id.clone()))).collect());
+                    edges.iter().enumerate().filter_map(|(lane, edge)| {
+                        let from = *state.positions.get(&edge.from)?;
+                        let to = *state.positions.get(&edge.to)?;
+                        let (path, label) = crate::routing::route_geometry(from, to, edge.from == edge.to, lane);
+                        Some(view! { <g><title>{format!("{} — {} → {}", edge.from, edge.outcome, edge.to)}</title><path class="edge" d=path marker-end="url(#arrow)"/>{routed.then(|| view! { <text class="route-label" x=label.x y=label.y text-anchor="middle">{edge.outcome.clone()}</text> })}</g> })
+                    }).collect_view()
                 }}
                 <For each={move || draft.get().definition.tasks.iter().enumerate().map(|(index, task)| (index, task.id.clone())).collect::<Vec<_>>()} key=|(index, id)| (*index, id.clone()) children=move |(index, id)| {
                     let position_id = id.clone(); let click_id = id.clone();
@@ -293,6 +368,7 @@ fn Graph(
                             <text class="node-symbol" x="28" y="36" text-anchor="middle">"◇"</text>
                             <text class="node-title" x="52" y="31">{if id.chars().count() > 16 { format!("{}…", id.chars().take(15).collect::<String>()) } else { id.clone() }}</text>
                             <text class="node-kind" x="52" y="50">{move || draft.get().definition.tasks.get(index).map(|task| { let text = format!("{} · {}", task.kind, task.handler); if text.chars().count() > 23 { format!("{}…", text.chars().take(22).collect::<String>()) } else { text } }).unwrap_or_default()}</text>
+                            <text class="node-kind" x="14" y="68">{move || { let state = draft.get(); let task_id = state.definition.tasks.get(index).map(|task| task.id.as_str()).unwrap_or(""); state.definition.graph.as_ref().map(|graph| { let mut roles = vec![]; if graph.entry == task_id { roles.push("entry"); } if graph.sink == task_id { roles.push("sink"); } if graph.fork_joins.contains_key(task_id) { roles.push("fork"); } if graph.fork_joins.values().any(|join| join == task_id) { roles.push("join"); } roles.join(" · ") }).unwrap_or_default() }}</text>
                             <circle class="node-port" cx="0" cy="39" r="4"/><circle class="node-port" cx="182" cy="39" r="4"/>
                         </g>
                     }
@@ -371,7 +447,11 @@ fn TaskEditor(
                 .map_err(|_| "Multiplier must be a finite number.".to_owned())?;
             task.input = serde_json::from_str(&inputs.get_untracked())
                 .map_err(|_| "Inputs must be a JSON object with string values.".to_owned())?;
-            task.dependencies = dependencies.get_untracked();
+            task.dependencies = if draft.get_untracked().definition.graph.is_some() {
+                vec![]
+            } else {
+                dependencies.get_untracked()
+            };
             let mut next = draft.get_untracked();
             let previous_id = next.definition.tasks[index].id.clone();
             let new_id = task.id.clone();
@@ -397,10 +477,11 @@ fn TaskEditor(
             <h2>{move || id.get()}</h2><p class="form-description">"Define what this task does and when it can start."</p>
             <Property label="Task ID" value=id pending/>
             <div class="form-row"><Property label="Kind" value=kind pending/><Property label="Handler type" value=handler pending/></div>
-            <label>"Dependencies"<span class="field-hint">"This task waits for all selected tasks."</span></label>
-            <div class="dependencies">{candidates.into_iter().map(|candidate| { let check = candidate.clone(); let change = candidate.clone(); view! {
+            <Show when=move || draft.get().definition.graph.is_some()><p class="field-hint">"This task uses named routes. Edit its connections in Graph routing below the canvas."</p></Show>
+            <label>"Dependencies"<span class="field-hint">"DAG tasks wait for all selected tasks. Routed tasks use outcome edges."</span></label>
+            <fieldset class="dependencies task-form" disabled=move || draft.get().definition.graph.is_some()>{candidates.into_iter().map(|candidate| { let check = candidate.clone(); let change = candidate.clone(); view! {
                 <label class="checkbox-label"><input type="checkbox" prop:checked=move || dependencies.get().contains(&check) on:change=move |event| { let checked = event_target_checked(&event); dependencies.update(|values| { values.retain(|value| value != &change); if checked { values.push(change.clone()); } }); pending.set(true); }/>{candidate}</label>
-            } }).collect_view()}</div>
+            } }).collect_view()}</fieldset>
             <label>"Inputs"<span class="field-hint">"JSON object with string values"</span><textarea rows="4" spellcheck="false" prop:value=move || inputs.get() on:input=move |event| { inputs.set(event_target_value(&event)); pending.set(true); }></textarea></label>
             <div class="form-row"><Property label="Timeout" value=timeout pending/><Property label="Priority" value=priority pending kind="number"/></div>
             <p class="field-hint">"Durations accept ISO 8601 (PT1M) or numeric seconds (60)."</p>

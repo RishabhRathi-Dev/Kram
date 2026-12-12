@@ -871,3 +871,34 @@ footer {
     line-height:1.7;
   }
 }
+/* Administration, authoring, and review panels */
+.admin-panel, .revision-review {
+    margin: 18px 0;
+    border: 1px solid #dce2d6;
+    border-radius: 10px;
+    background: #fff;
+}
+.admin-panel > summary, .revision-review > summary {
+    cursor: pointer;
+    padding: 15px 20px;
+    font-size: 13px;
+    font-weight: 600;
+    color: #315640;
+}
+.admin-content, .revision-review > div { padding: 0 20px 20px; }
+.admin-columns { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; }
+.admin-panel h3, .revision-review h3 { font-size: 14px; margin: 22px 0 10px; }
+.admin-panel table, .revision-review table { width: 100%; border-collapse: collapse; font-size: 11px; margin: 12px 0; }
+.admin-panel th, .admin-panel td, .revision-review th, .revision-review td { padding: 9px; text-align: left; border-bottom: 1px solid #e3e8dd; overflow-wrap: anywhere; }
+.admin-panel th, .revision-review th { color: #72816a; font-weight: 600; }
+.draft-save { display: flex; align-items: center; gap: 12px; margin-top: 16px; flex-wrap: wrap; }
+.draft-save label { width: 250px; margin: 0; }
+select { display: block; width: 100%; min-width: 0; margin-top: 6px; padding: 9px 10px; border: 1px solid #dce2d6; border-radius: 6px; background: #fcfdf9; color: #3d5034; font: inherit; font-size: 12px; }
+.route-row { display: grid; grid-template-columns: 1fr 1fr 1fr auto; gap: 8px; align-items: center; margin-bottom: 8px; }
+.join-row { display: grid; grid-template-columns: 1fr 1fr auto; gap: 8px; align-items: center; margin-bottom: 8px; }
+.route-label { font-size: 10px; fill: #49633e; stroke: #f8faf5; stroke-width: 4px; paint-order: stroke; }
+.json-output { background: #f5f7f1; padding: 12px; max-height: 330px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 11px; }
+.revision-review { padding: 16px 20px; }
+.revision-review .checkbox-label { margin: 12px 0; }
+.admin-panel .toolbar-actions { flex-wrap: wrap; }
+@media (max-width: 850px) { .admin-columns { grid-template-columns: 1fr; } .route-row { grid-template-columns: 1fr 1fr; } }

@@ -17,10 +17,15 @@ separate actions. Operator credentials never belong in drafts or exported bundle
    Memory/PostgreSQL contracts and HTTP tests cover stale writes, attribution,
    incomplete definitions, precise numeric durations, concurrent edits, and
    upgrade rollback. Draft writes create no instances or dispatch events.
+3. **Shared authoring and reviewed revisions.** Catalog/draft UI, conflict-aware
+   shared saves, routed edges and named outcomes, bounded loops, fork/join pairs,
+   and explicit revision impact reviews. A real browser saved/reopened a routed
+   draft, validated/published revision 1, started a run, then published revision 2
+   with `KEEP_EXISTING`. The existing run retained revision 1. Rust checks cover
+   graph edits, lossless JSON, draft metadata, and review invalidation.
 
 ## Remaining milestones in progress
 
-- Shared draft/catalog UI, routed graph authoring, revision previews/publication.
 - Run/audit/worker monitoring, schedule management, reviewed instance migrations.
 - Auth0 Authorization Code + PKCE, public-client configuration, key rotation.
 - Desktop environment management, secure credentials, reviewed remote promotion.
