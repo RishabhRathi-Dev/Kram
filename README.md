@@ -98,18 +98,26 @@ without the `Bearer` prefix. The [checked-in OpenAPI YAML](kram-server/src/main/
 is also available from the running server at [`/openapi.yaml`](https://localhost:8443/openapi.yaml).
 See [Swagger access and authentication](docs/runtime.md#swagger-ui) for TLS and local development setup.
 
-## Workflow designer
+## Administration workspace
 
-The Rust/Leptos browser designer imports and exports dependency DAGs, edits task
-properties and dependencies, and saves local drafts with separate layout metadata.
-Validation and publication call the server; publishing revision 1 creates no run.
-The separate **Run** action submits the exact published definition.
+The Rust/Leptos console authors dependency DAGs and routed workflows with named
+outcomes, forks, joins, and bounded loops. It includes a definition catalog,
+versioned shared drafts, reviewed revision publication and instance migration,
+run/audit/worker monitoring, human task actions, and schedule management.
+Publishing and starting a run are separate actions.
 
 Build the runtime with `mvn -Pconsole -pl kram-server -am package` after installing
 the [console toolchain](kram-console/README.md), then open `/console/` on the API
-origin. Docker builds include the console. Operator JWTs stay in page memory;
-validation/publication require `definition:write` and starting a run requires
-`workflow:write`. See [designer setup](docs/runtime.md#workflow-designer).
+origin. Docker builds include the console. [Auth0 sign-in](docs/auth0.md) uses
+Authorization Code + PKCE; browser access tokens stay in memory. Operator JWTs
+remain available for development. See [console usage](kram-console/README.md)
+and [workspace milestones](docs/admin-workspace.md).
+
+The [desktop admin app](kram-desktop/README.md) uses the same console with native
+environment profiles, OS credential storage, reviewed remote promotion, and a
+bundled Java/PostgreSQL runtime for durable offline execution. Admins can author
+and test locally, export configuration without credentials, and publish to a
+selected remote server.
 
 ## Python application and event examples
 

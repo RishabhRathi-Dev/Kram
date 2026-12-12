@@ -1,0 +1,25 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Kram Admin",
+  "version": "0.1.0",
+  "identifier": "io.kram.admin",
+  "build": { "frontendDist": "web" },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [{ "label": "main", "title": "Kram Admin", "width": 1440, "height": 960, "minWidth": 800, "minHeight": 600 }],
+    "security": {
+      "csp": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; connect-src 'self' ipc: http://ipc.localhost; img-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'",
+      "capabilities": ["main"]
+    }
+  },
+  "bundle": {
+    "active": true,
+    "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.icns", "icons/icon.ico"],
+    "targets": ["nsis", "deb", "appimage", "dmg"],
+    "resources": ["runtime/**/*"],
+    "windows": { "webviewInstallMode": { "type": "offlineInstaller" } },
+    "category": "DeveloperTool",
+    "shortDescription": "Workflow authoring, deployment and offline execution",
+    "longDescription": "Kram Admin uses the same workflow designer as the server and includes a private local Java and PostgreSQL runtime."
+  }
+}

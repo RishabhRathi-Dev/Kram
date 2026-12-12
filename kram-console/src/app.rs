@@ -227,19 +227,19 @@ pub fn App() -> impl IntoView {
 
     view! {
         <header class="topbar">
-            <a class="brand" href="/console/" aria-label="Kram designer"><span class="brand-mark">"k"</span>"kram"<span class="brand-divider">"/"</span><span class="brand-sub">"workflow designer"</span></a>
+            <a class="brand" href=if crate::api::native() { "#" } else { "/console/" } aria-label="Kram designer"><span class="brand-mark">"k"</span>"kram"<span class="brand-divider">"/"</span><span class="brand-sub">{if crate::api::native() { "admin workspace" } else { "workflow designer" }}</span></a>
             <span class="local-badge"><span class="status-dot"></span>"Local draft"</span>
-            <a class="docs-link" href="/swagger-ui/" target="_blank" rel="noopener">"API docs ↗"</a>
+            <Show when=|| !crate::api::native()><a class="docs-link" href="/swagger-ui/" target="_blank" rel="noopener">"API docs ↗"</a></Show>
         </header>
         <main>
             <section class="heading">
                 <div><p class="eyebrow">"DESIGN / VALIDATE / PUBLISH"</p><h1>"Give your work a flow."</h1><p class="subheading">"Connect tasks, shape their behavior, and release when you’re ready."</p></div>
-                <details class="session"><summary>"Operator session"<span class="session-state">{move || if token.get().trim().is_empty() { "Not connected" } else { "Token set" }}</span></summary>
+                <Show when=|| !crate::api::native()><details class="session"><summary>"Operator session"<span class="session-state">{move || if token.get().trim().is_empty() { "Not connected" } else { "Token set" }}</span></summary>
                     <crate::auth::AuthControls/>
                     <label>"Bearer JWT"<input type="password" autocomplete="off" spellcheck="false" prop:value=move || token.get() on:input=move |event| token.set(event_target_value(&event)) placeholder="Paste operator token"/></label>
                     <p>"Kept in memory until this page closes. Validation and publication need definition:write; runs need workflow:write."</p>
                     <button class="text-button" on:click=move |_| token.set(String::new())>"Clear token"</button>
-                </details>
+                </details></Show>
             </section>
 
             <section class="workflow-bar" aria-label="Workflow settings">

@@ -39,10 +39,27 @@ separate actions. Operator credentials never belong in drafts or exported bundle
    precise reviewed versions are covered by 25 Rust tests and packaged Wasm/CSP
    checks. Live Auth0 tenant settings are supplied by each deployment.
 
-## Remaining milestones in progress
+6. **Packaged desktop administration and offline execution.** The shared console
+   runs in a production Tauri window with native HTTPS profiles, OS credential
+   storage, portable configuration, and reviewed destination publication. The
+   Windows GUI started its bundled Java/PostgreSQL runtime, completed a four-task
+   workflow, and published the reviewed definition to a separate HTTPS target.
+   Closing the window stopped PostgreSQL. The bundled-runtime smoke test covers
+   durable restart, encrypted backup/restore, wrong-passphrase preservation,
+   Windows resource paths, and execution without a host Java installation.
+   Thirteen native tests cover trust boundaries and crash recovery at every
+   restore rename boundary. Windows portable and offline NSIS distributions are
+   built by `scripts/package-desktop.py`; binaries stay outside Git.
 
-- Desktop environment management, secure credentials, reviewed remote promotion.
-- Bundled Java/PostgreSQL execution, lifecycle, backup/restore, upgrade checks.
+## Deployment verification
+
+All requested handoff milestones are implemented. Each deployment supplies its
+own Auth0 tenant/client identifiers and operator permissions. Live Auth0 tenant
+sign-in and distributor code signing require those deployment settings. Windows
+packaging and native UI were tested locally; CI checks Windows packaging and
+Windows/Linux native core behavior. Linux/macOS installer validation belongs on
+their matching release hosts. The normal Java suite skips only the separate live
+Setu broker test when no external broker is configured.
 
 Offline execution is a durable local server environment, not a different engine.
 The desktop native layer owns process and credential management; the Java engine

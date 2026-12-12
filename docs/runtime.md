@@ -114,16 +114,25 @@ the server JAR. The normal Java build remains available without Rust tooling.
 Docker's build stages include the designer. Open `/console/` on the running
 API origin; the existing HTTPS and optional mTLS requirements also apply here.
 The server serves Wasm as `application/wasm`, authorizes the exact generated
-loader with CSP hashes, and limits API connections to the same origin.
+loader with CSP hashes, and limits API connections to the same origin plus the
+configured Auth0 tenant when sign-in is enabled.
 
-Paste an operator JWT into the console, import `examples/diamond.json`, edit a
-task, and select **Validate**, then **Publish**, then **Run**. Validation and
+Sign in with [Auth0](auth0.md), or paste a development operator JWT, import
+`examples/diamond.json`, edit a task, and select **Validate**, then **Publish**,
+then **Run**. Validation and
 publication require `definition:write`; Run requires `workflow:write`. JWTs live
 only in page memory. Local drafts contain the workflow and editor metadata,
 never the JWT. JSON exports contain only the workflow definition. Browser
-storage is local to the browser profile and API origin. Production sign-in,
-shared drafts, routed-graph editing, and later-revision editing are follow-up
-work; this initial editor publishes new definition names at revision 1.
+storage is local to the browser profile and API origin. Shared drafts use their
+own server-side concurrency version. Routed graphs support named outcomes,
+fork/join pairs, and bounded loops. Open a released definition from the catalog
+and choose **Edit next revision** to preview and acknowledge its impact before
+publishing. `KEEP_EXISTING` is the explicit default.
+
+The same console includes run inspection, paged audit events, worker monitoring,
+human claim/start/heartbeat/complete actions, and one-shot/cron schedules.
+Individual migration sends the reviewed target revision and instance version;
+HTTP 409 requires a fresh review. See [console usage](../kram-console/README.md).
 
 `POST /definitions/validate` accepts a definition and returns HTTP 200 with
 `{"valid":true,"issues":[]}` or the first issue in
@@ -209,6 +218,7 @@ as one URL segment. Success reports can be retried using their original token.
 | --- | --- | --- |
 | `POST /workflows` | `workflow:write` | WorkflowDefinition -> public summary |
 | `GET /workflows?after=UUID&limit=100` | `workflow:read` | Active instance IDs/statuses, keyset pagination |
+| `GET /workflows?includeTerminal=true&definition=NAME&status=STATUS` | `workflow:read` | Paged full summaries, including terminal instances; optional exact filters |
 | `GET /workflows/{id}` | `workflow:read` | Public summary; no tokens or audit outputs |
 | `GET /workflows/{id}/audit?after=0&limit=100` | `audit:read` | Events after the sequence, maximum 1,000 |
 | `POST /workflows/{id}/cancel` | `workflow:write` | Fence unfinished work; external effects remain |
@@ -227,7 +237,9 @@ as one URL segment. Success reports can be retried using their original token.
 | `POST /workers/heartbeat` | `worker:register` | `{generation,lifetimeSeconds}` |
 | `GET /workers` | `ops:read` | Unexpired membership |
 | `POST /schedules` | `schedule:write` | `{definitionName,cron,zone,at}` |
+| `GET /schedules?after=UUID&limit=100` | `workflow:read` | Paged enabled and disabled schedules |
 | `GET /schedules/{id}` | `workflow:read` | Persisted schedule state |
+| `PUT /schedules/{id}` | `schedule:write` | `{expectedVersion,cron,zone,at,enabled}` edits timing with a concurrency check |
 | `DELETE /schedules/{id}` | `schedule:write` | `{version}` disables the schedule with a version check |
 | `GET /metrics` | `ops:read` | Prometheus text |
 | `GET /health/live`, `GET /health/ready` | Public | Process/database status; mTLS still applies at handshake |

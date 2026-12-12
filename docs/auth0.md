@@ -116,8 +116,9 @@ Auth0 user tokens default to the `human` actor kind. Client-credentials tokens
 default to `service`; a trusted Auth0 Action may set the
 `https://kram.dev/actor_kind` claim to `worker`, `service`, or `human`. Existing
 `actor_kind` claims remain supported. Worker integrations need their own approved
-machine identity and `worker:register`, `task:claim`, and `task:act` permissions;
-the console does not request these. A worker's configured ID must match its JWT
+machine identity and `worker:register`, `task:claim`, and `task:act` permissions.
+The console requests human task claim/action scopes, but never `worker:register`.
+A worker's configured ID must match its JWT
 subject. Auth0 mode does not accept the development provisioning script's locally
 signed tokens.
 

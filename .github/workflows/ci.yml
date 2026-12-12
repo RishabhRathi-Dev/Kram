@@ -55,7 +55,7 @@ jobs:
     name: Tests and coverage (${{ matrix.os }})
     needs: swagger
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -71,17 +71,39 @@ jobs:
           distribution: temurin
           java-version: '25'
           cache: maven
+      - name: Restore the pinned Trunk executable
+        id: trunk-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/.cargo/bin/trunk*
+          key: trunk-${{ runner.os }}-0.21.14-rust-1.88.0
       - name: Install the pinned browser toolchain
         shell: bash
         working-directory: kram-console
         run: |
           rustup show
-          cargo install trunk --version 0.21.14 --locked
+          if [[ "$(trunk --version 2>/dev/null || true)" != "trunk 0.21.14" ]]; then
+            cargo install trunk --version 0.21.14 --locked --force
+          fi
+      - name: Cache the pinned Trunk executable
+        if: steps.trunk-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ~/.cargo/bin/trunk*
+          key: trunk-${{ runner.os }}-0.21.14-rust-1.88.0
       - name: Check browser model and formatting
         working-directory: kram-console
         run: |
           cargo fmt --check
           cargo test --locked
+      - name: Install Linux credential-store build dependencies
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libdbus-1-dev pkg-config
+      - name: Check native administration core
+        working-directory: kram-desktop
+        run: |
+          cargo fmt --check
+          cargo test --locked --no-default-features
       - name: Unit, architecture, repository, and runtime integration tests
         run: mvn -B -ntp -Pcoverage,console clean verify
       - name: Enforce combined module coverage floors
@@ -93,6 +115,12 @@ jobs:
       - name: Run complete local demo
         shell: pwsh
         run: ./scripts/run-demo.ps1 -SkipBuild
+      - name: Build the Windows desktop distribution
+        if: runner.os == 'Windows'
+        run: python scripts/package-desktop.py --skip-java-build
+      - name: Verify the bundled offline runtime
+        if: runner.os == 'Windows'
+        run: python scripts/verify-desktop.py --executable kram-desktop/target/release/kram-offline.exe
       - name: Upload test and coverage reports
         if: always()
         uses: actions/upload-artifact@v7

@@ -1,10 +1,11 @@
 # Rust workflow designer handoff
 
-Implementation status: the first dependency-DAG slice now has definition-only
-publication and validation, a Leptos editor in `kram-console/`, and a Maven
-`console` build profile serving the client at `/console/`. The original handoff
-below records the design and follow-up scope. See [runtime setup](runtime.md#workflow-designer)
-and [console development](../kram-console/README.md) for the implementation.
+Implementation status: the handoff has grown into the browser and desktop
+administration workspace. See [delivery and verification status](admin-workspace.md),
+[console usage](../kram-console/README.md), [Auth0 setup](auth0.md), and
+[desktop runtime packaging](../kram-desktop/README.md). The original handoff below
+is retained as design history; descriptions of missing APIs refer to the state
+at handoff. Offline Java/PostgreSQL execution is now part of the requested scope.
 
 Build Kram’s workflow designer in Rust using Leptos and Trunk. Compile the
 client to WebAssembly and serve it under `/console/` on the Kram API origin.
