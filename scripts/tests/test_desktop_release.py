@@ -81,13 +81,15 @@ class DesktopReleaseTest(unittest.TestCase):
             self.assertEqual((self.portable / "runtime/kram.jar").read_bytes(), contents.read("KramAdmin/runtime/kram.jar"))
 
     def test_each_artifact_input_is_read_once_and_outputs_are_reproducible(self):
-        sources = {self.installer} | {path for path in self.portable.rglob("*") if path.is_file()}
+        # Windows temporary directories may use 8.3 names while staging resolves them.
+        sources = {self.installer.resolve()} | {path.resolve() for path in self.portable.rglob("*") if path.is_file()}
         reads = collections.Counter()
         original_open = Path.open
 
         def counted(path, mode="r", *args, **kwargs):
-            if path in sources and "r" in mode:
-                reads[path] += 1
+            canonical = path.resolve()
+            if canonical in sources and "r" in mode:
+                reads[canonical] += 1
             return original_open(path, mode, *args, **kwargs)
 
         with mock.patch.object(Path, "open", counted):
