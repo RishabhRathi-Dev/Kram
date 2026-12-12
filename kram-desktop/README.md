@@ -16,6 +16,11 @@ On Windows, use `kram-offline.exe` in the verification command. Pass `--maven /p
 
 The portable folder is `target/distribution/KramAdmin/`. Platform installers are under `target/release/bundle/`: NSIS on Windows, DMG on macOS, DEB on Linux. Windows NSIS includes the **offline** WebView2 installer; the portable executable requires WebView2 already installed. Linux packages declare their system WebKit dependencies. Building one platform does not cross-compile or verify another. Release signing/notarization uses the distributor's own signing identity and is not embedded in this repository.
 
+CI builds and uploads the Windows installer, portable ZIP, SHA-256 checksums, and
+source metadata. Matching `desktop-v<version>` tags publish a GitHub release only
+after the full CI suite passes. See [desktop releases](../docs/desktop-releases.md)
+for version updates, artifacts, and publication instructions.
+
 `--skip-java-build`, `--skip-console-build`, and `--skip-native-build` reuse already-built inputs. Only use `--skip-java-build` after a clean Maven build so obsolete dependency JARs cannot enter the distribution. The installed desktop verifies bundled file hashes before starting the local runtime. It refuses an incompatible PostgreSQL major version instead of modifying data.
 
 ## Local testing ground
