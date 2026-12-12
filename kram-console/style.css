@@ -902,3 +902,68 @@ select { display: block; width: 100%; min-width: 0; margin-top: 6px; padding: 9p
 .revision-review .checkbox-label { margin: 12px 0; }
 .admin-panel .toolbar-actions { flex-wrap: wrap; }
 @media (max-width: 850px) { .admin-columns { grid-template-columns: 1fr; } .route-row { grid-template-columns: 1fr 1fr; } }
+
+/* Runtime operations share the same restrained table and form treatment. */
+.table-scroll {
+  overflow-x: auto;
+  max-width: 100%;
+}
+.json-panel table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 14px 0;
+  font-size: 11px;
+}
+.json-panel th, .json-panel td {
+  padding: 10px 9px;
+  text-align: left;
+  vertical-align: top;
+  border-bottom: 1px solid #e3e8dd;
+  overflow-wrap: anywhere;
+}
+.json-panel th {
+  color: #72816a;
+  font-weight: 600;
+  background: #f3f7ee;
+}
+.json-panel h3 {
+  font-size: 14px;
+  margin: 22px 0 12px;
+}
+.json-panel .toolbar-actions {
+  flex-wrap: wrap;
+  align-items: center;
+  margin: 12px 0;
+}
+.json-panel .table-scroll code {
+  font-size: 10px;
+}
+.json-panel dl {
+  display: grid;
+  grid-template-columns: minmax(85px, 1fr) minmax(120px, 3fr);
+  gap: 8px 12px;
+  font-size: 11px;
+  line-height: 1.6;
+}
+.json-panel dt {
+  color: #718165;
+  font-weight: 600;
+}
+.json-panel dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.run-detail {
+  margin-top: 20px;
+  padding-top: 8px;
+  border-top: 1px solid #dce2d6;
+}
+.run-detail > p {
+  font-size: 12px;
+  line-height: 1.8;
+  overflow-wrap: anywhere;
+}
+.revision-review > .primary, .run-detail .advanced > .primary {
+  margin-top: 12px;
+}

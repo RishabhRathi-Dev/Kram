@@ -108,6 +108,19 @@ pub fn App() -> impl IntoView {
         last_run,
     };
     provide_context(editor);
+    let previous_token = StoredValue::new(token.get_untracked());
+    Effect::new(move |_| {
+        let current_token = token.get();
+        if previous_token.get_value() != current_token {
+            previous_token.set_value(current_token);
+            epoch.update(|value| *value = value.wrapping_add(1));
+            busy.set(false);
+            validated.set(None);
+            validation.set(Validation::default());
+            validation_source.set(None);
+            last_run.set(None);
+        }
+    });
 
     let import = move |text: String| match Definition::import(&text) {
         Ok(definition) => {
@@ -222,6 +235,7 @@ pub fn App() -> impl IntoView {
             <section class="heading">
                 <div><p class="eyebrow">"DESIGN / VALIDATE / PUBLISH"</p><h1>"Give your work a flow."</h1><p class="subheading">"Connect tasks, shape their behavior, and release when you’re ready."</p></div>
                 <details class="session"><summary>"Operator session"<span class="session-state">{move || if token.get().trim().is_empty() { "Not connected" } else { "Token set" }}</span></summary>
+                    <crate::auth::AuthControls/>
                     <label>"Bearer JWT"<input type="password" autocomplete="off" spellcheck="false" prop:value=move || token.get() on:input=move |event| token.set(event_target_value(&event)) placeholder="Paste operator token"/></label>
                     <p>"Kept in memory until this page closes. Validation and publication need definition:write; runs need workflow:write."</p>
                     <button class="text-button" on:click=move |_| token.set(String::new())>"Clear token"</button>
@@ -240,6 +254,7 @@ pub fn App() -> impl IntoView {
             </section>
 
             <crate::workspace::WorkspacePanel/>
+            <crate::desktop::DesktopPanel/>
             <div class="editor-shell">
                 <section class="canvas-panel" aria-label="Workflow graph">
                     <div class="canvas-toolbar"><div><span class="panel-title">"Workflow canvas"</span><span class="count">{move || format!("{} tasks", draft.get().definition.tasks.len())}</span></div>
@@ -277,6 +292,7 @@ pub fn App() -> impl IntoView {
 
             <crate::routing::RoutingEditor/>
             <crate::evolution::EvolutionPanel/>
+            <crate::operations::OperationsPanel/>
 
             <section class="feedback" aria-live="polite" aria-busy=move || busy.get()>
                 <span class="feedback-icon">{move || if busy.get() { "◌" } else if validated.get().is_some() || published.get().is_some() { "✓" } else { "i" }}</span>

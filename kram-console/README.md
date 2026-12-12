@@ -1,14 +1,22 @@
-# Kram workflow designer
+# Kram workflow designer and administration console
 
-A Rust/Leptos client-side application for dependency DAG authoring. Kram serves the
-release WebAssembly, JavaScript, and CSS at `/console/` on its API origin. Workflow
-validation, publication, and execution remain Java engine responsibilities.
+The Rust/Leptos console authors dependency DAGs and routed workflows, manages
+shared drafts and revisions, and operates runs, human tasks, workers, and schedules.
+Kram serves its WebAssembly, JavaScript, and CSS at `/console/` on the API origin.
+The Java engine remains responsible for validation, publication, migration,
+scheduling, and execution. Publishing a definition never implicitly starts a run.
 
-## Build and test
+The same UI is used by the [native administration app](../kram-desktop/README.md),
+which adds server profiles, OS credential storage, local Java/PostgreSQL execution,
+encrypted backup/restore, and reviewed promotion between environments.
+See [the administration workspace guide](../docs/admin-workspace.md) for deployment
+and milestone details.
 
-Install [Rust with rustup](https://rustup.rs/). The checked-in toolchain selects Rust
-1.88.0 and `wasm32-unknown-unknown`; Cargo.lock pins the application dependencies.
-From this directory:
+## Build and verify
+
+Install [Rust with rustup](https://rustup.rs/). The checked-in toolchain selects
+Rust 1.88.0 and `wasm32-unknown-unknown`; `Cargo.lock` pins application dependencies.
+From `kram-console/`:
 
 ```powershell
 cargo install trunk --version 0.21.14 --locked
@@ -19,64 +27,234 @@ $env:NO_COLOR = 'true'
 trunk build --release
 ```
 
-Trunk writes the production assets to `dist/`, with asset URLs under `/console/`.
-`NO_COLOR=true` works around Trunk rejecting the value `1` used by some shells.
+Trunk writes production assets to `dist/`, with URLs under `/console/`.
+`NO_COLOR=true` avoids Trunk rejecting the value `1` used by some shells.
 On Unix, use `NO_COLOR=true trunk build --release`.
-From the repository root, `mvn -Pconsole -pl kram-server -am package` builds and
-packages these assets in the Java server. Open `/console/` on that server's origin.
-The distribution's content security policy authorizes its generated loader and
-WebAssembly compilation, and serves `.wasm` as `application/wasm`.
+From the repository root, `mvn -Pconsole -pl kram-server -am verify` builds and
+packages the assets and checks their production serving behavior. Open `/console/`
+on that Kram server. Its CSP authorizes the generated loader and WebAssembly
+compilation; `.wasm` responses use `application/wasm`.
+
+Native Rust tests cover JSON precision and round trips, graph reference changes,
+draft metadata, publication/migration review gates, exact instance versions, and
+PKCE/OIDC checks. Browser and desktop builds share the models and editor; HTTP and
+native bridge calls stay behind `src/api.rs`.
 
 ## Development server
 
-`trunk serve` opens an authoring preview at `http://127.0.0.1:8080/console/`.
-To use live API actions during development, run a **loopback-only** Kram HTTP API
-on port 8081, then use the included proxy configuration:
+`trunk serve` provides an authoring preview at `http://127.0.0.1:8080/console/`.
+To exercise API actions, run a loopback-only Kram development API on port 8081 and
+use the included proxy configuration:
 
 ```powershell
 $env:NO_COLOR = 'true'
 trunk --config Trunk.dev.toml serve
 ```
 
-Adjust the backend port in `Trunk.dev.toml` to match the development API. The four
-proxy entries forward definitions, workflows, Swagger UI, and OpenAPI requests;
-the browser still uses one origin. Do not expose this plaintext development server
-on the network. For HTTPS or optional mTLS, use the production Kram origin with
-the trusted certificate and client identity configured as described in
-[the runtime guide](../docs/runtime.md). Trunk's development proxy is not an mTLS
-identity provider. See [Trunk's proxy documentation](https://trunk-rs.github.io/trunk/guide/advanced/proxy.html).
+Adjust the backend port in `Trunk.dev.toml` to match that API. Its proxies forward
+catalog/draft, workflow, worker, schedule, authentication configuration, and API
+documentation requests; browser API calls still use one origin. Use a development
+JWT for this loopback setup. Auth0 requires the exact callback and origin to be
+registered in the tenant. Test production TLS, optional mTLS, and CSP on the Kram
+origin, following [the runtime guide](../docs/runtime.md) and
+[Auth0 setup](../docs/auth0.md). Trunk's proxy does not supply an operator mTLS
+identity. [Trunk proxy reference](https://trunk-rs.github.io/trunk/guide/advanced/proxy.html).
 
-## Import, edit, publish, run
+## Operator identity and scopes
 
-1. The diamond example loads initially. Import another definition using a JSON
-   file or the paste panel. The initial editor supports dependency DAGs; routed
-   graphs are rejected with a message and leave the current draft intact.
-2. Select a graph node or add a task. Edit its ID, kind, handler, dependencies,
-   inputs, timeout, priority, retries, and compensation handler. **Apply changes**
-   updates the draft. Renaming updates references; removing a task disconnects it.
-3. Drag nodes, arrange them, pan, or zoom. Layout stays outside the definition.
-   **Save local draft** stores definition and layout in this browser; **Load local
-   draft** restores them. **Export JSON** exports only workflow behavior.
-4. Expand **Operator session** and enter a JWT. It is kept only in memory and is
-   never written to local storage or exported files. Validation and publication
-   require `definition:write`; Run requires `workflow:write` (or `kram:admin`).
-5. **Validate** checks the candidate on the server without persistence. **Publish**
-   registers revision 1 without starting work. An existing name returns a conflict.
-6. **Run** explicitly starts a new instance using the exact canonical definition
-   returned from publication. Edits disable Run until the published draft is
-   restored. Each Run click starts a separate instance.
+Expand **Operator session**. When Auth0 is configured, **Sign in with Auth0** uses
+Authorization Code + PKCE. **Sign out** clears the browser token and redirects
+through Auth0 logout. Apply or discard pending task edits before signing in or
+out; the applied draft is preserved across the redirect. Alternatively, paste a
+bearer JWT without its `Bearer` prefix. **Clear token** ends that local session.
 
-Task inputs are a string-to-string JSON object. Durations accept ISO 8601 strings
-or numeric seconds, including nanosecond precision; import/export preserves their
-representation. Unknown JSON fields are retained in imports and exports, and the
-server remains authoritative about accepted fields and graph semantics.
+Browser access tokens stay in memory and expire; no refresh token is stored.
+Drafts, workflow exports, and editor metadata contain no operator credentials.
+Changing identity or environment invalidates pending reviews and clears cached
+run/claim state. Native server credentials use the OS credential store instead;
+see the [desktop guide](../kram-desktop/README.md).
 
-This first slice publishes new definition families. Catalog browsing, durable
-server drafts, routed-graph editing, subsequent revisions, migration previews,
-run monitoring, and production sign-in remain later handoff milestones. Local
-drafts are not collaborative or encrypted; operator credentials never enter them.
+| Action | Required scopes |
+| --- | --- |
+| Read definitions, runs, and schedules | `workflow:read` |
+| Save/delete shared drafts; validate/publish definitions; preview/apply migrations | `definition:write` |
+| Start, cancel, or replay runs | `workflow:write` |
+| Read audit history | `audit:read` |
+| Read worker membership | `ops:read` |
+| Create, edit, or disable schedules | `schedule:write` |
+| Claim human tasks; start, renew, complete, or fail them | `task:claim`; `task:act` |
 
-`src/model.rs` contains transport models and draft state. `src/api.rs` isolates
-browser HTTP. `src/app.rs` contains the Leptos editor. Model tests cover fixture
-round-tripping, numeric precision, reference edits, graph rejection, and the
-separation of layout from published definitions.
+`kram:admin` satisfies these checks. Human inbox actions require a human actor;
+worker registration belongs to machine workers. Auth0's default console scopes
+include `task:claim` and `task:act`; assign these API permissions to the operator's
+role when enabling the inbox. If overriding `KRAM_AUTH0_SCOPES`, retain the scopes
+needed for that operator's actions. See
+[the complete Auth0 configuration](../docs/auth0.md).
+
+## Author and release a workflow
+
+The diamond example loads initially. Under **Import workflow JSON**, paste a
+complete definition and select **Import JSON**, choose a JSON file, or use
+**Load diamond example** / **Load parallel loop example**. Import changes the
+editor draft without publishing anything.
+
+Select a graph node or choose **＋ Add task**. Edit its ID, kind, handler, inputs,
+timeout, priority, retry settings, and compensation handler. **Apply changes**
+updates the draft; **Discard** abandons pending property edits. Renaming updates
+connections. **Remove task** removes its connections and clears affected graph
+endpoints so they can be chosen again. Inputs are JSON objects with string values.
+Durations accept ISO strings such as `PT1M` or numeric seconds, including
+nanosecond precision. Imports and exports retain that representation.
+
+Dependency DAG tasks wait for every selected prerequisite. In **Graph routing**,
+edit routed entry/sink tasks, named outcome edges, fork/join pairs, and the visit
+bound. Every parallel outcome fork needs a matching join; loops use fresh visits.
+**Convert to routed graph** keeps dependency links as default routes, then requires
+review of endpoints and joins. Conversion back to a DAG refuses named outcomes
+and cycles instead of dropping their meaning. The server validates graph policy.
+
+Drag nodes, choose **Arrange**, or use pan/zoom controls. Positions and viewport
+belong to editor metadata, not released definitions. **Export JSON** exports only
+workflow behavior. **Save local draft** / **Load local draft** retain the definition
+and layout in this browser.
+
+For a new definition family, enter a unique workflow name, then:
+
+1. **1 Validate** checks the candidate on the server without writing state.
+2. **2 Publish** registers revision 1 without creating an instance. An existing
+   name returns a conflict.
+3. **▷ Run** deliberately submits the exact canonical published definition. Each
+   click starts a new instance. Later draft edits disable Run until the published
+   draft is restored or a new revision is released.
+
+## Catalog and shared drafts
+
+In **Definitions & shared drafts**, **Refresh catalog** loads published definitions
+and server drafts. Use the independent next-page buttons for each list.
+**Open release** loads the latest immutable definition so it can be run or evolved.
+**Open draft** restores its editable definition and layout.
+
+Enter a **Draft label** and select **Save shared draft**. An opened draft is updated
+using its last-read version; **Save as new draft** creates an independent copy.
+Draft versions are separate from definition revisions and run concurrency versions.
+Saving a draft neither publishes nor starts work, and server drafts can retain
+incomplete definitions. If the editor cannot load one, use **Repair draft definition
+JSON** and **Apply repaired JSON** before saving.
+
+A stale save or delete returns HTTP 409. Local edits remain available, and another
+save is blocked until you reopen/reconcile the current shared draft or save a new
+copy. No automatic overwrite occurs. **Delete shared draft** requires its current
+version and the displayed deletion confirmation.
+
+## Release subsequent revisions
+
+Open a published release, make applied changes, then choose **Edit next revision**.
+The current published baseline remains available independently of the candidate.
+After reopening a shared or imported revision draft, choose **Load published
+baseline** to attach the current release without replacing the candidate or its
+layout. Its name must match and its revision must be exactly the current revision
+plus one. A stale candidate is retained with instructions to reconcile its content
+and explicitly adapt its revision in exported/imported JSON before loading again.
+The **Existing instances** choice defaults to `KEEP_EXISTING`, sent explicitly:
+existing runs retain their revisions while new runs use the release.
+
+Choose **Preview revision impact**. Inspect the suggested task mapping, resets,
+removals, instance states, lease revocations, and blockers. To change the plan,
+expand **Migration mapping override**, enter JSON, and preview again. **Use this
+mapping as an editable override** copies the reviewed suggestion into that form.
+Mappings cover every previous task; DAG-to-routed migration requires `resumeAt`.
+
+To migrate the entire family during publication, explicitly choose the migrate-all
+option and preview that mode. A changed definition, mapping, mode, or environment
+invalidates its previous review. Acknowledgment plus **Publish reviewed revision**
+uses the exact reviewed mapping. Blockers prevent publication. The server rechecks
+state atomically; refresh/review again after a concurrent-change rejection.
+See [workflow evolution semantics](../docs/workflow-evolution.md).
+
+## Runs, audit, and human tasks
+
+Expand **Runs & human tasks**. Filter by definition/status and select **Refresh runs**;
+**Load more runs** pages through terminal and active instances. **Open run**, **Open
+run by UUID**, or **Open latest run started here** selects the task-status view.
+**Refresh selected run** updates it. The optional five-second refresh toggle polls
+read-only state and stops on an error; requests are fenced when context changes.
+
+Use the displayed acknowledgment before **Cancel run** or **Replay as a new run**.
+Cancellation acts on an active instance. Replay creates a new instance from a
+terminal run using the latest definition.
+
+Under **Migrate this instance**, choose a positive target revision or `0` for latest.
+Leave the mapping blank to follow saved revision mappings, or supply a direct JSON
+plan. **Preview instance migration**, review its impacts, acknowledge them, then
+**Apply reviewed migration**. The command sends the reviewed target and instance
+concurrency version. A stale-version HTTP 409 clears that review, refreshes state,
+and obtains a new preview for the same reviewed target. Applying again always
+requires a new acknowledgment; the mutation is never automatically resubmitted.
+
+Under **Audit history**, **Load / refresh audit** reads the first 50 events. **Load
+next 50 events** follows the last sequence. Actor, action, task, revision, and event
+details are rendered separately from the public task summary.
+
+Under **Human task inbox**, set a lease duration and choose **Claim next human task**.
+Review its inputs, **Start task**, and **Renew lease** while working. Enter string
+output JSON and an explicit outcome such as `approve`, `again`, or `default`, then
+**Complete with outcome**. Alternatively, enter a reason and **Report task failure**.
+Claims stay in memory; switching runs, identities, environments, or reloading the
+page clears local claim state. The server remains authoritative about ownership,
+lease expiry, retries, and accepted outcomes.
+
+## Workers and schedules
+
+**Workers → Refresh workers** shows identities, task kinds, handler capabilities,
+registration generations, and membership expiry. Its optional five-second refresh
+is read-only.
+
+In **Schedules**, **Refresh schedules** and **Load more schedules** list durable
+schedules. Choose **New schedule for current definition**, or **Edit schedule** on
+an existing row. Supply a published definition, IANA timezone, and either a
+five-field UNIX cron expression or an explicit one-shot ISO timestamp with offset.
+Blank firing time lets cron calculate its next occurrence. Past times may cause
+catch-up runs.
+
+**Save schedule** creates or updates using the displayed concurrency version.
+**Disable schedule** uses that version too. After HTTP 409, the latest record is
+reloaded for review. If that reload fails, saving/disabling remains blocked until
+a refreshed schedule is reopened. New firings use the latest published definition.
+
+## Native administration
+
+The native-only **Environment and local runtime** panel selects the server used by
+catalog, publication, and Run actions. It provides **Start local runtime**, **Stop
+local runtime**, remote HTTPS profiles, Auth0/OS-stored credentials, encrypted
+backups, and reviewed restore. Its portable configuration bundle excludes tokens
+and local certificate paths; importing it does not publish or execute workflows.
+
+**Validate and preview promotion** checks the current workflow against an explicitly
+selected destination. Review the exact definition and any revision adaptation,
+acknowledge the destination and mapping, then **Publish reviewed promotion**.
+Promotion uses `KEEP_EXISTING` and never starts a run. See the
+[desktop build, runtime lifecycle, backup, and promotion guide](../kram-desktop/README.md)
+for packaging and operational details.
+
+## Manual acceptance flow
+
+Use a disposable development environment and fresh definition names:
+
+1. Import diamond; edit a task; apply, validate, publish, and Run. Confirm publication
+   created no instance until Run, and export/import preserves its behavior.
+2. Import the parallel loop; rename a fork/join task; inspect its references and
+   outcome labels. Save/open a shared draft and verify the layout survives.
+3. Open the same shared draft in two tabs. Save in one; confirm the other's stale
+   save preserves local edits and offers reconciliation or a new draft.
+4. Publish a routed revision 1 and start a run. Prepare revision 2, save/open it as
+   a shared draft, and **Load published baseline** without losing its changes.
+   Release with `KEEP_EXISTING`; confirm the existing run still reports revision 1.
+5. Preview that run's migration, change its state in another session, and apply.
+   Confirm the stale review is rejected and a new review is required.
+6. With a human identity, claim/start/renew a human task and complete an explicit
+   route. Load audit pages and inspect actor attribution and the selected outcome.
+7. Create, edit, and disable a future schedule; verify its version changes. Check
+   workers and optional polling, then switch identity/environment and confirm
+   prior-context results and claims do not reappear.
+8. In a configured Auth0 deployment, test sign-in, missing scopes, expiry, and
+   sign-out. For native lifecycle/promotion acceptance, follow the desktop guide.

@@ -16,6 +16,44 @@ pub fn EvolutionPanel() -> impl IntoView {
     let review = RwSignal::new(None::<ReviewedPublication>);
     let acknowledged = RwSignal::new(false);
 
+    let load_baseline = move |_| {
+        let candidate = editor.draft.get_untracked().definition;
+        let epoch = editor.epoch.get_untracked();
+        let client = ApiClient::new(editor.token.get_untracked());
+        editor.busy.set(true);
+        review.set(None);
+        acknowledged.set(false);
+        spawn_local(async move {
+            let result = client
+                .request::<Definition>(
+                    "GET",
+                    &format!("/definitions/{}", crate::api::segment(&candidate.name)),
+                    None,
+                )
+                .await;
+            if editor.epoch.try_get_untracked() != Some(epoch) {
+                return;
+            }
+            if editor.draft.get_untracked().definition != candidate {
+                editor.notice.set("The candidate changed while loading its published baseline. Load the baseline again for this draft.".into());
+                editor.busy.set(false);
+                return;
+            }
+            match result {
+                Ok(baseline) if baseline.name != candidate.name => editor.notice.set("The server returned a different definition family. The candidate was retained; no baseline was attached.".into()),
+                Ok(baseline) if baseline.revision.checked_add(1) != Some(candidate.revision) => editor.notice.set(format!("The current published revision is v{}, but this draft is v{}. Its definition and layout were retained. Reconcile the draft with the current release, explicitly adapt the revision to v{} in exported/imported JSON, then load the published baseline again. No migration or publication was attempted.", baseline.revision, candidate.revision, baseline.revision.saturating_add(1))),
+                Ok(baseline) => {
+                    editor.published.set(Some(Published { source: baseline.clone(), canonical: baseline }));
+                    editor.validated.set(None);
+                    mapping.set(String::new()); mode.set(PublicationMode::KeepExisting);
+                    editor.notice.set("Published baseline loaded. The candidate and layout are unchanged. Preview its revision mapping and impacts before publishing.".into());
+                },
+                Err(error) => editor.notice.set(format!("{error} The candidate and layout were retained.")),
+            }
+            editor.busy.set(false);
+        });
+    };
+
     let preview = move |_| {
         let candidate = editor.draft.get_untracked().definition;
         let epoch = editor.epoch.get_untracked();
@@ -137,7 +175,7 @@ pub fn EvolutionPanel() -> impl IntoView {
             <section class="json-panel evolution-panel" aria-label="Revision publication">
                 <div class="json-content">
                     <h2>"Release a new revision"</h2>
-                    <Show when=move || editor.published.get().is_none()><p class="form-description">"Load the latest published definition from the catalog before editing its next revision. Importing a file does not establish its publication history."</p></Show>
+                    <Show when=move || editor.published.get().is_none()><p class="form-description">"A shared or imported revision draft needs its current published baseline. Load it here to retain this candidate and its layout, then preview the next revision."</p><button class="secondary" disabled=move || editor.busy.get() || editor.pending.get() || !ApiClient::available(&editor.token.get()) on:click=load_baseline>"Load published baseline"</button></Show>
                     <Show when=move || editor.published.get().is_some()>
                         <p class="form-description">{move || editor.published.get().map(|release| format!("Published: {} v{}. New runs use the current release; existing instances can keep their own revision.", release.canonical.name, release.canonical.revision)).unwrap_or_default()}</p>
                         <button class="secondary" disabled=move || editor.busy.get() || editor.pending.get() || !editor.published.get().is_some_and(|release| editor.draft.get().definition.name == release.canonical.name && editor.draft.get().definition.revision == release.canonical.revision) on:click=move |_| {

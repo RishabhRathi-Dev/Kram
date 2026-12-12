@@ -29,11 +29,18 @@ separate actions. Operator credentials never belong in drafts or exported bundle
    Java suite with concurrent-worker stress passed, all module coverage gates
    passed, and 40 Python tooling/example checks passed. Offline integration
    exercised authenticated execution and persistence across server restart.
+5. **Operations and sign-in console.** Run inspection, audit history, workers,
+   schedules, replay/cancel, human-task leases, and reviewed instance migration.
+   Browser checks completed a human task, inspected attributed audit events,
+   replayed/cancelled runs, created/disabled a cron schedule, and rejected a stale
+   migration before requiring a new acknowledgement. Reopened revision drafts
+   retain their candidate when loading the published baseline. Revoked claim
+   controls clear immediately. Auth0 PKCE models, identity-change fencing, and
+   precise reviewed versions are covered by 25 Rust tests and packaged Wasm/CSP
+   checks. Live Auth0 tenant settings are supplied by each deployment.
 
 ## Remaining milestones in progress
 
-- Run/audit/worker monitoring, schedule management, reviewed instance migrations.
-- Auth0 Authorization Code + PKCE, public-client configuration, key rotation.
 - Desktop environment management, secure credentials, reviewed remote promotion.
 - Bundled Java/PostgreSQL execution, lifecycle, backup/restore, upgrade checks.
 

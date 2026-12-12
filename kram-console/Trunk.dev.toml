@@ -21,6 +21,22 @@ backend = "http://127.0.0.1:8081/workflows"
 no_system_proxy = true
 
 [[proxy]]
+backend = "http://127.0.0.1:8081/drafts"
+no_system_proxy = true
+
+[[proxy]]
+backend = "http://127.0.0.1:8081/schedules"
+no_system_proxy = true
+
+[[proxy]]
+backend = "http://127.0.0.1:8081/workers"
+no_system_proxy = true
+
+[[proxy]]
+backend = "http://127.0.0.1:8081/console/auth/config"
+no_system_proxy = true
+
+[[proxy]]
 backend = "http://127.0.0.1:8081/swagger-ui/"
 no_system_proxy = true
 
