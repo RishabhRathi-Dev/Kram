@@ -3,7 +3,7 @@
   "info": {
     "title": "Kram API",
     "version": "1.0.0",
-    "description": "Workflow orchestration, definition evolution, task execution, worker membership, and schedules.\n\nUse Authorize to enter a bearer JWT (without the Bearer prefix). Stateful operations require the listed scope; kram:admin grants all scopes. JWT actor_kind and subject determine identity. mTLS deployments additionally require a trusted client certificate whose SAN matches the JWT subject for authenticated API calls.\n\nTry it out sends real requests to this server and can change workflow state. JSON request bodies are limited to 1 MiB. Task input/output values are strings. Definition durations accept ISO-8601 strings or numeric seconds; responses use numeric seconds. Definition JSON must explicitly supply revision and, when graph is present, forkJoins and maxVisits.\n\nCreate a definition by submitting its first workflow instance. Publish subsequent revisions through the Definitions endpoints. Preview migration impact and review blockers before applying changes. This API currently has no draft-save or definition-catalog-list endpoint."
+    "description": "Workflow orchestration, definition evolution, task execution, worker membership, and schedules.\n\nUse Authorize to enter a bearer JWT (without the Bearer prefix). Stateful operations require the listed scope; kram:admin grants all scopes. JWT actor_kind and subject determine identity. mTLS deployments additionally require a trusted client certificate whose SAN matches the JWT subject for authenticated API calls.\n\nTry it out sends real requests to this server and can change workflow state. JSON request bodies are limited to 1 MiB. Task input/output values are strings. Definition durations accept ISO-8601 strings or numeric seconds; responses use numeric seconds. Definition JSON must explicitly supply revision and, when graph is present, forkJoins and maxVisits.\n\nValidate definitions with POST /definitions/validate, then register revision 1 without execution with POST /definitions. Start a run separately using POST /workflows with the exact published definition; first submission can still register a definition. Publish subsequent revisions through the Definitions endpoints. Preview migration impact and review blockers before applying changes. This API currently has no draft-save or definition-catalog-list endpoint."
   },
   "servers": [
     {
@@ -23,7 +23,7 @@
     },
     {
       "name": "Definitions",
-      "description": "Immutable definition revisions and publication previews."
+      "description": "Read-only validation, initial definition registration, immutable revisions, and publication previews."
     },
     {
       "name": "Migrations",

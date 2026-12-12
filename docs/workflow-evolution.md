@@ -2,7 +2,8 @@
 
 Kram distinguishes workflow definitions (immutable name/revision pairs) from
 instances (UUIDs with execution state and an independent concurrency version).
-The first submission registers revision 1. Later submissions must use the exact
+Revision 1 can be registered without a run through `POST /definitions`, or by
+the first submission. Later submissions must use the exact
 current definition. Changes use `WorkflowOperations.publish`, never an in-place edit.
 Definition history retains every revision, migration plan, author, and timestamp.
 Instances can remain on older revisions while new revisions are published.

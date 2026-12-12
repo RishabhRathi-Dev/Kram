@@ -10,6 +10,8 @@ import io.kram.engine.domain.TaskStatus;
 import io.kram.engine.domain.WorkflowGraph;
 import io.kram.engine.domain.WorkflowStatus;
 import io.kram.engine.domain.PublicationMode;
+import io.kram.engine.domain.DefinitionRevision;
+import io.kram.engine.domain.ExecutionLimits;
 import io.kram.engine.application.WorkflowService;
 import io.kram.engine.port.out.RuntimeRepository;
 import io.kram.engine.port.out.WorkflowRepository;
@@ -23,11 +25,173 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.ConcurrentModificationException;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import static org.junit.jupiter.api.Assertions.*;
 
 /** Reuse these storage semantics for every future repository implementation. */
 public abstract class WorkflowRepositoryContract {
     protected abstract WorkflowRepository repository();
+
+    @Test
+    void registrationPublishesAttributableHistoryWithoutStartingOrDispatchingWork() {
+        var repository = repository();
+        var runtime = (RuntimeRepository) repository;
+        var definition = workflow().definition();
+        var author = new Actor("human", "designer");
+        var now = Instant.parse("2026-12-12T10:00:00Z");
+        var observations = new AtomicInteger();
+        var service = new WorkflowService(repository, Clock.fixed(now, ZoneOffset.UTC), ExecutionLimits.UNLIMITED,
+                (before, after, action) -> observations.incrementAndGet());
+
+        assertEquals(definition, service.register(definition, author));
+        assertEquals(definition, repository.definition(definition.name()).orElseThrow());
+        assertEquals(List.of(new DefinitionRevision(definition, null, author, now)), service.history(definition.name()));
+        assertTrue(runtime.scanActive(null, 100).isEmpty());
+        assertEquals(0, runtime.outboxStats().pending());
+        assertTrue(runtime.leaseOutbox(100, Duration.ofSeconds(30), now).isEmpty());
+        assertEquals(0, observations.get());
+
+        var run = service.submit(definition, new Actor("human", "operator"));
+        assertEquals(definition, run.definition());
+        assertEquals(List.of(run), runtime.scanActive(null, 100));
+        assertEquals(1, runtime.outboxStats().pending());
+        assertEquals(1, observations.get());
+        assertEquals(List.of(new DefinitionRevision(definition, null, author, now)), service.history(definition.name()));
+    }
+
+    @Test
+    void duplicateRegistrationNeverReplacesDefinitionOrOriginalAttribution() {
+        var repository = repository();
+        var original = workflow().definition();
+        var now = Instant.parse("2026-12-12T10:00:00Z");
+        var author = new Actor("human", "first-author");
+        var service = new WorkflowService(repository, Clock.fixed(now, ZoneOffset.UTC));
+        service.register(original, author);
+        var different = new WorkflowDefinition(original.name(), original.tasks(), original.concurrencyLimit() + 1);
+
+        assertFalse(repository.register(original, Actor.SYSTEM, now.plusSeconds(1)));
+        assertFalse(repository.register(different, Actor.SYSTEM, now.plusSeconds(1)));
+        assertThrows(ConcurrentModificationException.class, () -> service.register(original, Actor.SYSTEM));
+        assertThrows(ConcurrentModificationException.class, () -> service.register(different, Actor.SYSTEM));
+        assertEquals(original, repository.definition(original.name()).orElseThrow());
+        assertEquals(List.of(new DefinitionRevision(original, null, author, now)), repository.history(original.name()));
+        assertTrue(((RuntimeRepository) repository).scanActive(null, 100).isEmpty());
+        assertEquals(0, ((RuntimeRepository) repository).outboxStats().pending());
+    }
+
+    @Test
+    void invalidInitialRegistrationLeavesTheRepositoryEmpty() {
+        var repository = repository();
+        var original = workflow().definition();
+        var second = new WorkflowDefinition(original.name(), original.tasks(), 1, 2, null);
+        var now = Instant.now();
+        var service = new WorkflowService(repository, Clock.fixed(now, ZoneOffset.UTC));
+
+        assertThrows(IllegalArgumentException.class, () -> repository.register(second, Actor.SYSTEM, now));
+        assertThrows(IllegalArgumentException.class, () -> service.register(second, Actor.SYSTEM));
+        assertThrows(NullPointerException.class, () -> repository.register(original, null, now));
+        assertThrows(NullPointerException.class, () -> repository.register(original, Actor.SYSTEM, null));
+        assertThrows(NullPointerException.class, () -> service.register(original, null));
+        assertTrue(repository.definition(original.name()).isEmpty());
+        assertTrue(repository.history(original.name()).isEmpty());
+        assertTrue(((RuntimeRepository) repository).scanActive(null, 100).isEmpty());
+        assertEquals(0, ((RuntimeRepository) repository).outboxStats().pending());
+    }
+
+    @Test
+    void definitionOnlyRegistrationSupportsLaterRevisionPublication() {
+        var repository = repository();
+        var original = workflow().definition();
+        var now = Instant.now();
+        var service = new WorkflowService(repository, Clock.fixed(now, ZoneOffset.UTC));
+        service.register(original, Actor.SYSTEM);
+        var successor = new WorkflowDefinition(original.name(), original.tasks(), 2, 2, null);
+        var mapping = new MigrationPlan(Map.of("a", MigrationPlan.Node.keep("a")), null);
+        assertEquals(successor, service.publish(successor, mapping, PublicationMode.KEEP_EXISTING, Actor.SYSTEM));
+        assertEquals(2, service.history(original.name()).size());
+        assertTrue(((RuntimeRepository) repository).scanActive(null, 100).isEmpty());
+        assertEquals(0, ((RuntimeRepository) repository).outboxStats().pending());
+        assertThrows(IllegalArgumentException.class, () -> service.submit(original));
+        assertEquals(successor, service.submit(successor).definition());
+    }
+
+    @Test
+    void concurrentRegistrationsCommitExactlyOneDefinitionAndAuthor() throws Exception {
+        var repository = repository();
+        var original = workflow().definition();
+        var different = new WorkflowDefinition(original.name(), original.tasks(), original.concurrencyLimit() + 1);
+        var author = new Actor("human", "designer");
+        var now = Instant.parse("2026-12-12T10:00:00Z");
+        var gate = new CountDownLatch(1);
+        try (var pool = Executors.newFixedThreadPool(2)) {
+            var first = pool.submit(() -> { gate.await(); return repository.register(original, author, now); });
+            var second = pool.submit(() -> { gate.await(); return repository.register(different, Actor.SYSTEM, now); });
+            gate.countDown();
+            boolean firstWon = first.get(10, TimeUnit.SECONDS);
+            assertNotEquals(firstWon, second.get(10, TimeUnit.SECONDS));
+            var winner = firstWon ? original : different;
+            assertEquals(winner, repository.definition(original.name()).orElseThrow());
+            assertEquals(List.of(new DefinitionRevision(winner, null, firstWon ? author : Actor.SYSTEM, now)),
+                    repository.history(original.name()));
+        }
+        assertTrue(((RuntimeRepository) repository).scanActive(null, 100).isEmpty());
+        assertEquals(0, ((RuntimeRepository) repository).outboxStats().pending());
+    }
+
+    @Test
+    void concurrentRegistrationAndSubmissionOfTheSameDefinitionPreserveOneHistoryEntry() throws Exception {
+        var repository = repository();
+        var original = workflow();
+        var author = new Actor("human", "designer");
+        var now = Instant.parse("2026-12-12T10:00:00Z");
+        var gate = new CountDownLatch(1);
+        try (var pool = Executors.newFixedThreadPool(2)) {
+            var registration = pool.submit(() -> { gate.await(); return repository.register(original.definition(), author, now); });
+            var submission = pool.submit(() -> { gate.await(); return repository.insert(original); });
+            gate.countDown();
+            boolean registeredFirst = registration.get(10, TimeUnit.SECONDS);
+            assertTrue(submission.get(10, TimeUnit.SECONDS));
+            var history = repository.history(original.definition().name());
+            assertEquals(1, history.size());
+            assertEquals(registeredFirst ? author : original.auditTrail().getFirst().actor(), history.getFirst().actor());
+            assertEquals(registeredFirst ? now : original.createdAt(), history.getFirst().at());
+        }
+        assertEquals(original, repository.find(original.id()).orElseThrow());
+        assertEquals(List.of(original), ((RuntimeRepository) repository).scanActive(null, 100));
+        assertEquals(1, ((RuntimeRepository) repository).outboxStats().pending());
+    }
+
+    @Test
+    void concurrentDifferentSubmissionCannotBypassInitialRegistration() throws Exception {
+        var repository = repository();
+        var original = workflow();
+        var candidate = new WorkflowDefinition(original.definition().name(), original.definition().tasks(), 2);
+        var author = new Actor("human", "designer");
+        var now = Instant.parse("2026-12-12T10:00:00Z");
+        var gate = new CountDownLatch(1);
+        try (var pool = Executors.newFixedThreadPool(2)) {
+            var registration = pool.submit(() -> { gate.await(); return repository.register(candidate, author, now); });
+            var submission = pool.submit(() -> {
+                gate.await();
+                try { return repository.insert(original); }
+                catch (IllegalArgumentException changed) { return false; }
+            });
+            gate.countDown();
+            boolean registeredFirst = registration.get(10, TimeUnit.SECONDS);
+            assertNotEquals(registeredFirst, submission.get(10, TimeUnit.SECONDS));
+            var winner = registeredFirst ? candidate : original.definition();
+            assertEquals(winner, repository.definition(winner.name()).orElseThrow());
+            assertEquals(List.of(new DefinitionRevision(winner, null,
+                    registeredFirst ? author : original.auditTrail().getFirst().actor(),
+                    registeredFirst ? now : original.createdAt())), repository.history(winner.name()));
+            assertEquals(!registeredFirst, repository.find(original.id()).isPresent());
+            assertEquals(registeredFirst ? List.of() : List.of(original), ((RuntimeRepository) repository).scanActive(null, 100));
+            assertEquals(registeredFirst ? 0 : 1, ((RuntimeRepository) repository).outboxStats().pending());
+        }
+    }
 
     @Test
     void insertNeverOverwritesExistingWorkflow() {

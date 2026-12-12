@@ -98,6 +98,19 @@ without the `Bearer` prefix. The [checked-in OpenAPI YAML](kram-server/src/main/
 is also available from the running server at [`/openapi.yaml`](https://localhost:8443/openapi.yaml).
 See [Swagger access and authentication](docs/runtime.md#swagger-ui) for TLS and local development setup.
 
+## Workflow designer
+
+The Rust/Leptos browser designer imports and exports dependency DAGs, edits task
+properties and dependencies, and saves local drafts with separate layout metadata.
+Validation and publication call the server; publishing revision 1 creates no run.
+The separate **Run** action submits the exact published definition.
+
+Build the runtime with `mvn -Pconsole -pl kram-server -am package` after installing
+the [console toolchain](kram-console/README.md), then open `/console/` on the API
+origin. Docker builds include the console. Operator JWTs stay in page memory;
+validation/publication require `definition:write` and starting a run requires
+`workflow:write`. See [designer setup](docs/runtime.md#workflow-designer).
+
 ## Python application and event examples
 
 The [Python order-processing example](examples/python/README.md) demonstrates an

@@ -78,6 +78,14 @@ explicit boundaries:
 New orchestration behavior belongs in domain/application code behind engine-owned
 ports. Adapters implement infrastructure details; composition roots wire them.
 
+The [Rust workflow designer handoff](workflow-designer.md) describes the browser
+editor and optional desktop admin packaging. The first dependency-DAG authoring
+slice is implemented; see [console development](../kram-console/README.md).
+`mvn -Pcoverage,console clean verify` also builds and packages the pinned Rust client
+and checks its actual assets, Wasm MIME type, and production content security policy.
+Run `cargo test --locked` and `cargo fmt --check` from `kram-console/` for the
+browser model and formatting checks. CI runs these checks on Linux and Windows.
+
 ## GitHub Actions
 
 `.github/workflows/ci.yml` runs on pushes, pull requests, and manual dispatch:

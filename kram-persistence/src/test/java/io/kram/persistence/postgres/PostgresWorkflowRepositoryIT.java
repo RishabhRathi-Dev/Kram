@@ -37,6 +37,29 @@ class PostgresWorkflowRepositoryIT extends WorkflowRepositoryContract {
     }
     @Override protected WorkflowRepository repository() { return repository(source()); }
 
+    @Test void definitionOnlyRegistrationSurvivesAdapterRecreationWithoutWorkflowOrAuditRows() throws Exception {
+        var source = source();
+        var first = repository(source);
+        var now = Instant.parse("2026-12-12T10:00:00Z");
+        var author = new Actor("human", "designer");
+        assertTrue(first.register(definition(1), author, now));
+        var restarted = repository(source);
+        assertEquals(definition(1), restarted.definition("db").orElseThrow());
+        assertEquals(List.of(new DefinitionRevision(definition(1), null, author, now)), restarted.history("db"));
+        assertFalse(restarted.register(definition(1), Actor.SYSTEM, now.plusSeconds(1)));
+        try (var c = source.getConnection(); var s = c.createStatement(); var rows = s.executeQuery(
+                "SELECT (SELECT count(*) FROM kram_definitions), (SELECT count(*) FROM kram_definition_revisions), "
+                        + "(SELECT count(*) FROM kram_workflows), (SELECT count(*) FROM kram_workflow_events), "
+                        + "(SELECT count(*) FROM kram_outbox)")) {
+            assertTrue(rows.next());
+            assertEquals(1, rows.getInt(1));
+            assertEquals(1, rows.getInt(2));
+            assertEquals(0, rows.getInt(3));
+            assertEquals(0, rows.getInt(4));
+            assertEquals(0, rows.getInt(5));
+        }
+    }
+
     @Test void durableStateAuditOutboxAndHistorySurviveAdapterRecreation() {
         var source = source();
         var first = repository(source);

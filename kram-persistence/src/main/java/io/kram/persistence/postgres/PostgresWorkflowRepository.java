@@ -95,16 +95,34 @@ public final class PostgresWorkflowRepository implements RuntimeRepository {
         return tx(c -> scalar(c, "SELECT data::text FROM kram_workflows WHERE id=?", id).map(s -> json.read(s, Workflow.class)));
     }
 
+    @Override public boolean register(WorkflowDefinition definition, Actor actor, Instant now) {
+        Objects.requireNonNull(definition);
+        Objects.requireNonNull(actor);
+        Objects.requireNonNull(now);
+        if (definition.revision() != 1) throw new IllegalArgumentException("First definition must be revision 1");
+        return tx(c -> {
+            familyLock(c, definition.name());
+            if (definition(c, definition.name()).isPresent()) return false;
+            register(c, definition, actor, now);
+            return true;
+        });
+    }
+
+    /** Caller holds the family lock and has checked that no current definition exists. */
+    private void register(Connection c, WorkflowDefinition definition, Actor actor, Instant now) throws SQLException {
+        if (definition.revision() != 1) throw new IllegalArgumentException("First definition must be revision 1");
+        execute(c, "INSERT INTO kram_definitions VALUES(?,?,?::jsonb)", definition.name(), 1, json.write(definition));
+        var revision = new DefinitionRevision(definition, null, actor, now);
+        execute(c, "INSERT INTO kram_definition_revisions VALUES(?,?,?::jsonb)", definition.name(), 1, json.write(revision));
+    }
+
     @Override public boolean insert(Workflow workflow) { return tx(c -> insert(c, workflow)); }
     private boolean insert(Connection c, Workflow workflow) throws SQLException {
         familyLock(c, workflow.definition().name());
         if (scalar(c, "SELECT id::text FROM kram_workflows WHERE id=?", workflow.id()).isPresent()) return false;
         var existing = definition(c, workflow.definition().name());
         if (existing.isEmpty()) {
-            if (workflow.definition().revision() != 1) throw new IllegalArgumentException("First definition must be revision 1");
-            execute(c, "INSERT INTO kram_definitions VALUES(?,?,?::jsonb)", workflow.definition().name(), 1, json.write(workflow.definition()));
-            var revision = new DefinitionRevision(workflow.definition(), null, workflow.auditTrail().getFirst().actor(), workflow.createdAt());
-            execute(c, "INSERT INTO kram_definition_revisions VALUES(?,?,?::jsonb)", workflow.definition().name(), 1, json.write(revision));
+            register(c, workflow.definition(), workflow.auditTrail().getFirst().actor(), workflow.createdAt());
         } else if (!existing.get().equals(workflow.definition())) throw new IllegalArgumentException("Submission requires the current definition; publish changes with a migration");
         execute(c, "INSERT INTO kram_workflows VALUES(?,?,?,?,?,?::jsonb)", workflow.id(), workflow.definition().name(),
                 workflow.definition().revision(), workflow.version(), workflow.status().name(), json.write(workflow));

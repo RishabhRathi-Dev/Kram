@@ -58,6 +58,17 @@ public final class WorkflowService implements WorkflowOperations {
     }
 
     @Override
+    public WorkflowDefinition register(WorkflowDefinition definition, Actor actor) {
+        Objects.requireNonNull(definition);
+        Objects.requireNonNull(actor);
+        if (definition.revision() != 1) throw new IllegalArgumentException("First definition must be revision 1");
+        if (!repository.register(definition, actor, clock.instant())) {
+            throw new ConcurrentModificationException("Definition already exists; publish a new revision to change it");
+        }
+        return definition;
+    }
+
+    @Override
     public WorkflowDefinition publish(WorkflowDefinition definition, MigrationPlan mapping, Actor actor) {
         return publish(definition, mapping, PublicationMode.MIGRATE_ALL, actor);
     }

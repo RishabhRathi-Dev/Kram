@@ -1,6 +1,7 @@
 .git
 .idea
 **/target
+**/dist
 .runtime
 certs
 .env

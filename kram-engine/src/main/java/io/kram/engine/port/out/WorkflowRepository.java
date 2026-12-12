@@ -18,6 +18,12 @@ import java.util.UUID;
  * coordinated with publication so no instance can be submitted on a stale revision. */
 public interface WorkflowRepository {
     boolean insert(Workflow workflow);
+    /** Atomically register revision 1 and attributable history, without instances or dispatch events.
+     * Return false when the name already exists, including an identical definition. Coordinate
+     * with insert and publication using the same family lock. */
+    default boolean register(WorkflowDefinition definition, Actor actor, Instant now) {
+        throw new UnsupportedOperationException("Repository does not support initial definition registration");
+    }
     Optional<Workflow> find(UUID id);
     boolean compareAndSet(long expectedVersion, Workflow replacement);
     default boolean compareAndSet(long expectedVersion, Workflow replacement, ExecutionLimits limits) {

@@ -69,6 +69,7 @@ public final class KramHttpServer implements AutoCloseable {
             exchange.getResponseHeaders().set("Connection", "close");
             if (!acquired) { send(exchange, 429, Map.of("error", "Server is busy")); return; }
             if (SwaggerDocumentation.serve(exchange)) return;
+            if (ConsoleAssets.serve(exchange)) return;
             var path = Arrays.stream(exchange.getRequestURI().getRawPath().split("/")).filter(s -> !s.isEmpty())
                     .map(s -> URLDecoder.decode(s.replace("+", "%2B"), StandardCharsets.UTF_8)).toList();
             String method = exchange.getRequestMethod();
@@ -87,6 +88,14 @@ public final class KramHttpServer implements AutoCloseable {
                 var after = parameters.containsKey("after") ? UUID.fromString(parameters.get("after")) : null;
                 int limit = Integer.parseInt(parameters.getOrDefault("limit", "100"));
                 send(exchange, 200, runtime.activeWorkflows(after, limit).stream().map(w -> Map.of("id", w.id(), "status", w.status())).toList()); return;
+            }
+            if (method.equals("POST") && path.equals(List.of("definitions"))) {
+                principal.require("definition:write");
+                send(exchange, 201, workflows.register(body(exchange, WorkflowDefinition.class), principal.actor())); return;
+            }
+            if (method.equals("POST") && path.equals(List.of("definitions", "validate"))) {
+                principal.require("definition:write");
+                send(exchange, 200, DefinitionValidation.validate(bodyText(exchange), json)); return;
             }
             if (path.size() == 3 && path.getFirst().equals("definitions") && path.get(2).equals("versions")) {
                 if (method.equals("GET")) { principal.require("workflow:read"); send(exchange, 200, workflows.history(path.get(1))); return; }
@@ -176,11 +185,14 @@ public final class KramHttpServer implements AutoCloseable {
         } finally { if (acquired) requests.release(); exchange.close(); }
     }
     private <T> T body(HttpExchange exchange, Class<T> type) throws IOException {
+        return Objects.requireNonNull(json.read(bodyText(exchange), type));
+    }
+    private String bodyText(HttpExchange exchange) throws IOException {
         var contentType = exchange.getRequestHeaders().getFirst("Content-Type");
         if (contentType == null || !contentType.toLowerCase(Locale.ROOT).startsWith("application/json")) throw new IllegalArgumentException("JSON body required");
         var bytes = exchange.getRequestBody().readNBytes(1024 * 1024 + 1);
         if (bytes.length > 1024 * 1024) throw new IllegalArgumentException("Request body exceeds 1 MiB");
-        return Objects.requireNonNull(json.read(new String(bytes, StandardCharsets.UTF_8), type));
+        return new String(bytes, StandardCharsets.UTF_8);
     }
     private static Duration seconds(long value) { if (value < 1 || value > 604800) throw new IllegalArgumentException("Duration must be 1..604800 seconds"); return Duration.ofSeconds(value); }
     private static Map<String, String> query(String query) {

@@ -1,0 +1,12 @@
+trunk-version = "=0.21.14"
+
+[build]
+target = "index.html"
+dist = "dist"
+public_url = "/console/"
+locked = true
+
+[serve]
+addresses = ["127.0.0.1"]
+port = 8080
+open = false

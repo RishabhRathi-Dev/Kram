@@ -18,6 +18,8 @@ import java.util.UUID;
 public interface WorkflowOperations extends TaskOperations {
     Workflow submit(WorkflowDefinition definition);
     Workflow submit(WorkflowDefinition definition, Actor actor);
+    /** Publish revision 1 without creating or scheduling a workflow instance. */
+    WorkflowDefinition register(WorkflowDefinition definition, Actor actor);
     WorkflowDefinition publish(WorkflowDefinition definition, MigrationPlan mapping, Actor actor);
     WorkflowDefinition publish(WorkflowDefinition definition, MigrationPlan mapping, PublicationMode mode, Actor actor);
     /** A null mapping requests a conservative suggested mapping for review. */

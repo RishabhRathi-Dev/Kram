@@ -26,14 +26,23 @@ public final class InMemoryWorkflowRepository implements RuntimeRepository {
     private final HashMap<UUID, WorkflowSchedule> schedules = new HashMap<>();
 
     @Override
+    public synchronized boolean register(WorkflowDefinition definition, Actor actor, Instant now) {
+        java.util.Objects.requireNonNull(definition);
+        java.util.Objects.requireNonNull(actor);
+        java.util.Objects.requireNonNull(now);
+        if (definition.revision() != 1) throw new IllegalArgumentException("First definition must be revision 1");
+        if (definitions.containsKey(definition.name())) return false;
+        definitions.put(definition.name(), List.of(new DefinitionRevision(definition, null, actor, now)));
+        return true;
+    }
+
+    @Override
     public synchronized boolean insert(Workflow workflow) {
         if (workflows.containsKey(workflow.id())) return false;
         var definition = workflow.definition();
         var current = definition(definition.name());
         if (current.isEmpty()) {
-            if (definition.revision() != 1) throw new IllegalArgumentException("First definition must be version 1");
-            definitions.put(definition.name(), List.of(new DefinitionRevision(definition, null,
-                    workflow.auditTrail().getFirst().actor(), workflow.createdAt())));
+            register(definition, workflow.auditTrail().getFirst().actor(), workflow.createdAt());
         } else if (!current.get().equals(definition)) {
             throw new IllegalArgumentException("Submit the current definition; updates require publication with a migration mapping");
         }

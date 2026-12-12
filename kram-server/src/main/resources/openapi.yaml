@@ -18,9 +18,11 @@ info:
     and, when graph is present, forkJoins and maxVisits.
 
 
-    Create a definition by submitting its first workflow instance. Publish subsequent revisions through
-    the Definitions endpoints. Preview migration impact and review blockers before applying changes. This
-    API currently has no draft-save or definition-catalog-list endpoint.'
+    Validate definitions with POST /definitions/validate, then register revision 1 without execution with
+    POST /definitions. Start a run separately using POST /workflows with the exact published definition;
+    first submission can still register a definition. Publish subsequent revisions through the Definitions
+    endpoints. Preview migration impact and review blockers before applying changes. This API currently
+    has no draft-save or definition-catalog-list endpoint.'
 servers:
 - url: /
   description: This Kram server
@@ -30,7 +32,8 @@ tags:
 - name: Workflows
   description: Submit, inspect, cancel, replay, and audit workflow instances.
 - name: Definitions
-  description: Immutable definition revisions and publication previews.
+  description: Read-only validation, initial definition registration, immutable revisions, and publication
+    previews.
 - name: Migrations
   description: Review and apply migrations to individual instances.
 - name: Tasks
@@ -441,6 +444,226 @@ paths:
           $ref: '#/components/responses/InternalError'
         '503':
           $ref: '#/components/responses/Unavailable'
+  /definitions:
+    post:
+      tags:
+      - Definitions
+      summary: Publish the first definition without starting a run
+      description: 'Atomically registers revision 1 and its author-attributed revision history. Creates
+        no workflow instance, audit event, or dispatch event. The name must not already exist; concurrent
+        or duplicate registration returns 409, including an identical definition. Use POST /workflows
+        separately with this exact returned definition to start a run. Required scope: `definition:write`
+        (or `kram:admin`).'
+      operationId: registerDefinition
+      x-required-scope: definition:write
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WorkflowDefinition'
+            example:
+              name: diamond
+              revision: 1
+              concurrencyLimit: 2
+              tasks:
+              - id: validate
+                type: echo
+                dependencies: []
+                input:
+                  message: validate
+                timeout: PT1M
+                retryPolicy:
+                  maxAttempts: 3
+                  initialDelay: PT1S
+                  multiplier: 2
+                  maxDelay: PT30S
+                priority: 0
+                kind: machine
+                compensationType: null
+              - id: a
+                type: echo
+                dependencies:
+                - validate
+                input:
+                  message: a
+                timeout: PT1M
+                retryPolicy:
+                  maxAttempts: 3
+                  initialDelay: PT1S
+                  multiplier: 2
+                  maxDelay: PT30S
+                priority: 0
+                kind: machine
+                compensationType: null
+              - id: b
+                type: echo
+                dependencies:
+                - validate
+                input:
+                  message: b
+                timeout: PT1M
+                retryPolicy:
+                  maxAttempts: 3
+                  initialDelay: PT1S
+                  multiplier: 2
+                  maxDelay: PT30S
+                priority: 0
+                kind: machine
+                compensationType: null
+              - id: finish
+                type: echo
+                dependencies:
+                - a
+                - b
+                input:
+                  message: finish
+                timeout: PT1M
+                retryPolicy:
+                  maxAttempts: 3
+                  initialDelay: PT1S
+                  multiplier: 2
+                  maxDelay: PT30S
+                priority: 0
+                kind: machine
+                compensationType: null
+              graph: null
+      responses:
+        '201':
+          description: The registered immutable definition. Duration values are serialized as numeric
+            seconds.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkflowDefinition'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /definitions/validate:
+    post:
+      tags:
+      - Definitions
+      summary: Validate a candidate definition without saving it
+      description: 'Read-only syntax and domain validation using the same definition model as publication
+        and submission. Any well-formed JSON candidate returns 200 with valid and issues; malformed JSON
+        or trailing content returns 400. Issues identify a JSON Pointer, and taskId when available. Reports
+        the first issue; correct it and validate again. This operation never invokes persistence, checks
+        name availability, or checks publication revision against current state. A valid definition may
+        still conflict at publication. Required scope: `definition:write` (or `kram:admin`).'
+      operationId: validateDefinition
+      x-required-scope: definition:write
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WorkflowDefinition'
+            example:
+              name: diamond
+              revision: 1
+              concurrencyLimit: 2
+              tasks:
+              - id: validate
+                type: echo
+                dependencies: []
+                input:
+                  message: validate
+                timeout: PT1M
+                retryPolicy:
+                  maxAttempts: 3
+                  initialDelay: PT1S
+                  multiplier: 2
+                  maxDelay: PT30S
+                priority: 0
+                kind: machine
+                compensationType: null
+              - id: a
+                type: echo
+                dependencies:
+                - validate
+                input:
+                  message: a
+                timeout: PT1M
+                retryPolicy:
+                  maxAttempts: 3
+                  initialDelay: PT1S
+                  multiplier: 2
+                  maxDelay: PT30S
+                priority: 0
+                kind: machine
+                compensationType: null
+              - id: b
+                type: echo
+                dependencies:
+                - validate
+                input:
+                  message: b
+                timeout: PT1M
+                retryPolicy:
+                  maxAttempts: 3
+                  initialDelay: PT1S
+                  multiplier: 2
+                  maxDelay: PT30S
+                priority: 0
+                kind: machine
+                compensationType: null
+              - id: finish
+                type: echo
+                dependencies:
+                - a
+                - b
+                input:
+                  message: finish
+                timeout: PT1M
+                retryPolicy:
+                  maxAttempts: 3
+                  initialDelay: PT1S
+                  multiplier: 2
+                  maxDelay: PT30S
+                priority: 0
+                kind: machine
+                compensationType: null
+              graph: null
+      responses:
+        '200':
+          description: Candidate validity and a localized issue when invalid.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DefinitionValidation'
+              examples:
+                valid:
+                  value:
+                    valid: true
+                    issues: []
+                invalidTimeout:
+                  value:
+                    valid: false
+                    issues:
+                    - path: /tasks/0/timeout
+                      message: Timeout must be positive
+                      taskId: validate
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
   /definitions/{name}/versions:
     get:
       tags:
@@ -1693,8 +1916,8 @@ components:
           format: int32
           minimum: 1
           example: 1
-          description: First submission must use 1. Publication requires the next consecutive revision.
-            Supply this explicitly in HTTP JSON.
+          description: Initial registration or first submission must use 1. Subsequent publication requires
+            the next consecutive revision. Supply this explicitly in HTTP JSON.
         graph:
           $ref: '#/components/schemas/WorkflowGraph'
       required:
@@ -2489,4 +2712,39 @@ components:
           description: Current schedule version from GET /schedules/{id}.
       required:
       - version
+      additionalProperties: false
+    DefinitionValidation:
+      type: object
+      description: Domain validation does not reserve a name or guarantee publication can succeed.
+      properties:
+        valid:
+          type: boolean
+        issues:
+          type: array
+          items:
+            $ref: '#/components/schemas/DefinitionValidationIssue'
+      required:
+      - valid
+      - issues
+      additionalProperties: false
+    DefinitionValidationIssue:
+      type: object
+      properties:
+        path:
+          type: string
+          description: JSON Pointer to a field, task, edge, or graph. Empty string identifies the complete
+            candidate.
+          example: /tasks/0/timeout
+        message:
+          type: string
+          description: Human-readable validation detail. Do not use message text as a stable machine-readable
+            error code.
+        taskId:
+          type: string
+          nullable: true
+          description: Task ID if the issue can be associated with a named task.
+      required:
+      - path
+      - message
+      - taskId
       additionalProperties: false

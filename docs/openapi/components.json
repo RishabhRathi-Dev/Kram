@@ -412,7 +412,7 @@
           "format": "int32",
           "minimum": 1,
           "example": 1,
-          "description": "First submission must use 1. Publication requires the next consecutive revision. Supply this explicitly in HTTP JSON."
+          "description": "Initial registration or first submission must use 1. Subsequent publication requires the next consecutive revision. Supply this explicitly in HTTP JSON."
         },
         "graph": {
           "$ref": "#/components/schemas/WorkflowGraph"
@@ -1427,6 +1427,51 @@
       },
       "required": [
         "version"
+      ],
+      "additionalProperties": false
+    },
+    "DefinitionValidation": {
+      "type": "object",
+      "description": "Domain validation does not reserve a name or guarantee publication can succeed.",
+      "properties": {
+        "valid": {
+          "type": "boolean"
+        },
+        "issues": {
+          "type": "array",
+          "items": {
+            "$ref": "#/components/schemas/DefinitionValidationIssue"
+          }
+        }
+      },
+      "required": [
+        "valid",
+        "issues"
+      ],
+      "additionalProperties": false
+    },
+    "DefinitionValidationIssue": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string",
+          "description": "JSON Pointer to a field, task, edge, or graph. Empty string identifies the complete candidate.",
+          "example": "/tasks/0/timeout"
+        },
+        "message": {
+          "type": "string",
+          "description": "Human-readable validation detail. Do not use message text as a stable machine-readable error code."
+        },
+        "taskId": {
+          "type": "string",
+          "nullable": true,
+          "description": "Task ID if the issue can be associated with a named task."
+        }
+      },
+      "required": [
+        "path",
+        "message",
+        "taskId"
       ],
       "additionalProperties": false
     }

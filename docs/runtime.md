@@ -98,6 +98,49 @@ Other adapters can register their own kinds through the same engine boundaries.
 
 ## HTTP API
 
+### Workflow designer
+
+The browser client is a separate Rust/Leptos application in `kram-console/`.
+Install Rust via rustup and Trunk 0.21.14 (`cargo install trunk --version 0.21.14 --locked`).
+The checked-in toolchain file selects Rust 1.88.0 and the WebAssembly target.
+From the repository root, build and package it with the server:
+
+```powershell
+mvn -Pconsole -pl kram-server -am package
+```
+
+This runs `trunk build --release --locked` and includes the resulting assets in
+the server JAR. The normal Java build remains available without Rust tooling.
+Docker's build stages include the designer. Open `/console/` on the running
+API origin; the existing HTTPS and optional mTLS requirements also apply here.
+The server serves Wasm as `application/wasm`, authorizes the exact generated
+loader with CSP hashes, and limits API connections to the same origin.
+
+Paste an operator JWT into the console, import `examples/diamond.json`, edit a
+task, and select **Validate**, then **Publish**, then **Run**. Validation and
+publication require `definition:write`; Run requires `workflow:write`. JWTs live
+only in page memory. Local drafts contain the workflow and editor metadata,
+never the JWT. JSON exports contain only the workflow definition. Browser
+storage is local to the browser profile and API origin. Production sign-in,
+shared drafts, routed-graph editing, and later-revision editing are follow-up
+work; this initial editor publishes new definition names at revision 1.
+
+`POST /definitions/validate` accepts a definition and returns HTTP 200 with
+`{"valid":true,"issues":[]}` or the first issue in
+`{"valid":false,"issues":[{"path":"/tasks/0/timeout","message":"Timeout must be positive","taskId":"validate"}]}`.
+Paths are JSON Pointers and may identify the whole candidate when a more
+specific location is unavailable. Malformed JSON returns HTTP 400. Validation
+is read-only and does not reserve names or check publication state.
+
+`POST /definitions` accepts the same definition, requires revision 1, and returns
+HTTP 201 with its canonical representation. A registered name returns HTTP 409,
+even for an identical definition. Publication records the authenticated author
+and timestamp without creating instances, audit events, or dispatch notifications.
+`POST /workflows` retains its existing behavior: it starts an instance and can
+also register revision 1 on first submission. Publication and submission use the
+same family lock. Starting a run after publication must submit the exact current
+definition; the designer retains the server's published response for that action.
+
 ### Swagger UI
 
 Open `https://localhost:8443/swagger-ui/` (also reachable through

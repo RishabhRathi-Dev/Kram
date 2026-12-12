@@ -55,7 +55,7 @@ jobs:
     name: Tests and coverage (${{ matrix.os }})
     needs: swagger
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -71,8 +71,19 @@ jobs:
           distribution: temurin
           java-version: '25'
           cache: maven
+      - name: Install the pinned browser toolchain
+        shell: bash
+        working-directory: kram-console
+        run: |
+          rustup show
+          cargo install trunk --version 0.21.14 --locked
+      - name: Check browser model and formatting
+        working-directory: kram-console
+        run: |
+          cargo fmt --check
+          cargo test --locked
       - name: Unit, architecture, repository, and runtime integration tests
-        run: mvn -B -ntp -Pcoverage clean verify
+        run: mvn -B -ntp -Pcoverage,console clean verify
       - name: Enforce combined module coverage floors
         run: python scripts/check-coverage.py
       - name: Verification tooling tests

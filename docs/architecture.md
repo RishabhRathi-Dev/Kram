@@ -103,7 +103,9 @@ The database stores:
 | kram_schema_versions | Applied SQL migration checksums |
 
 Ordinary changes lock the definition family and compare the instance version.
-Publication uses the same family lock. `MIGRATE_ALL` validates the complete route
+Initial definition-only registration uses the same family lock as submission,
+atomically storing current definition and attributable history with no instance
+or outbox entry. Revision publication uses this lock too. `MIGRATE_ALL` validates the complete route
 from each instance's revision and commits catalog, history, instances, audit, and
 outbox together. `KEEP_EXISTING` updates only the catalog/history. Concurrent new
 submissions cannot insert a stale revision; existing instances continue executing

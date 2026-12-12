@@ -108,6 +108,8 @@ class SwaggerDocumentationTest {
                 Map.entry("/workflows/{id}/tasks/{task}/complete", Set.of("post")),
                 Map.entry("/workflows/{id}/tasks/{task}/fail", Set.of("post")),
                 Map.entry("/definitions/{name}/versions", Set.of("get", "post")),
+                Map.entry("/definitions", Set.of("post")),
+                Map.entry("/definitions/validate", Set.of("post")),
                 Map.entry("/definitions/{name}/versions/preview", Set.of("post")),
                 Map.entry("/workers", Set.of("get")),
                 Map.entry("/workers/register", Set.of("post")),
