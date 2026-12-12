@@ -1,9 +1,27 @@
-# Python applications, workers, and events
+# Python integration example
 
 Kram's engine runs on Java; applications and task handlers can run in another
 language. This example processes an order using Python's standard library and
 the same HTTPS/JSON API used by Kram's Java worker. An optional Kafka consumer
 shows how an application can react to Kram's broker events.
+
+Run commands from the repository root unless a step says otherwise. For server
+configuration and the complete API, see the [runtime guide](../../docs/runtime.md).
+
+## Contents
+
+- [Example flow](#example-flow)
+- [Files](#files)
+- [Start the API](#start-the-api)
+- [Run the order](#run-the-order)
+- [Change a workflow and migrate existing instances](#change-a-workflow-and-migrate-existing-instances)
+- [React to Kafka events](#react-to-kafka-events)
+- [API and delivery details](#api-and-delivery-details)
+- [Connection options](#connection-options)
+- [Troubleshooting](#troubleshooting)
+- [Verify the example](#verify-the-example)
+
+## Example flow
 
 ```text
 order.placed JSON event
@@ -30,16 +48,20 @@ JSON receipt. No payment is charged and no email is sent.
 | [order-placed.json](order-placed.json) | Sample business event from a checkout application |
 | [submit.py](submit.py) | Maps the business event to a workflow and submits it over HTTP |
 | [worker.py](worker.py) | Registers Python handlers and executes leased tasks through the API |
+| [handlers.py](handlers.py) | Validates orders, calculates decimal totals, and writes idempotent local receipts |
 | [events.py](events.py) | Reads audit events, optionally reacting to Kafka notifications |
 | [client.py](client.py) | Shared HTTPS, bearer-token, and JSON request code |
 | [migrate.py](migrate.py) | Preview workflow changes, review mappings, and migrate existing instances atomically |
 | [provision-worker.py](provision-worker.py) | Creates a separate development worker identity |
+| [compose.kafka-host.yaml](compose.kafka-host.yaml) | Adds a loopback Kafka listener for a Python consumer running on the host |
 
 ## Start the API
 
-Run these commands from the repository root. Setup needs JDK 25, Maven 3.9+,
-Python 3.10+, and Docker Compose. Once Kram and credentials are available, the
-Python application scripts need only Python; they do not load Java libraries.
+Setup needs JDK 25 with `java` and `keytool` on `PATH`, Maven 3.9+, Python 3.10+,
+and Docker with Compose. Once Kram and credentials are available, the Python
+application scripts need only Python; they do not load Java libraries. The
+development identity provisioning helper uses Java's `IdentityTool` from the
+built server distribution.
 
 ```powershell
 mvn -pl kram-server -am -DskipTests package
@@ -49,7 +71,9 @@ docker compose up --build -d
 ```
 
 If `.runtime` is already provisioned, skip `scripts/provision-dev.py`; it refuses
-to overwrite credentials. On Linux, run `export KRAM_SECRETS_GID=$(id -g)` before
+to overwrite credentials. If the Python worker token already exists, skip its
+provisioning step as well, or use `--force` to renew an expired token.
+On Linux, run `export KRAM_SECRETS_GID=$(id -g)` before
 the Compose command. Wait for the `server` service to become healthy in
 `docker compose ps`.
 
@@ -210,13 +234,13 @@ should persist their cursor and deduplicate by `(workflowId, sequence)`.
 
 ## Connection options
 
-All three application scripts accept these options:
+The submission, worker, observer, and migration scripts accept these options:
 
 | Option | Default / use |
 | --- | --- |
 | `--url` | `https://localhost:8443` |
 | `--ca-file` | `.runtime/certs/ca.crt`; validates the server certificate |
-| `--token-file` | `.runtime/secrets/admin-token` for submission/observation; `.runtime/secrets/python-worker-token` for work |
+| `--token-file` | `.runtime/secrets/admin-token` for submission, observation, and migration; `.runtime/secrets/python-worker-token` for work |
 | `--cert-file`, `--key-file` | Optional PEM client identity when the server requires mTLS |
 
 Token files are reread for each request. Development tokens expire after one day.
@@ -233,6 +257,21 @@ The observer accepts `--timeout` to bound its run. The worker's `--timeout`
 applies only when `--workflow` is supplied; without it, the worker keeps polling
 until stopped. Its `--state-dir` selects where receipt state is retained. Use
 `--help` on each script for all options.
+
+## Troubleshooting
+
+| Symptom | What to check |
+| --- | --- |
+| Connection refused or API unavailable | Run `docker compose ps` and inspect `docker compose logs --tail=100 server`. Wait for server health before submitting. |
+| TLS certificate verification fails | Check `--url` and `--ca-file`. For a development stack, use the CA from the same `.runtime` directory that provisioned the server. |
+| HTTP 401 or 403 | Check token expiry, issuer, audience, and scopes. The Python worker needs its own token; a server configured for Auth0 does not accept locally signed development tokens. |
+| Tasks remain pending | Confirm the Python worker is running and has a unique registered identity. The included Java worker does not advertise the Python handler types. |
+| Observer exits before seeing a Kafka notification | Start a fresh order, wait for `Kafka observer ready`, then start the worker. HTTP polling may already have observed completion. |
+| Migration exits with code 2 | Read the preview's blockers and revise the plan. The preview does not change instances. |
+
+Restarting an observer replays audit history. Running the submission command
+again creates a new workflow, so use the existing workflow ID when investigating
+an incomplete run.
 
 ## Verify the example
 

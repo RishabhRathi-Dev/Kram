@@ -1,242 +1,244 @@
 # Kram
 
-Kram is a workflow and job orchestration engine with PostgreSQL durability,
-graph execution, human and machine tasks, and replaceable infrastructure adapters.
-The engine is implemented in Java 25; applications and workers in other languages
-integrate through HTTPS/JSON APIs and broker events.
+Kram is a workflow and job orchestration engine for durable business processes.
+It coordinates machine handlers and human tasks, persists execution in
+PostgreSQL, and supports parallel workflows, bounded loops, retries,
+compensation, and revision migration.
 
-The engine decides what runs, when it runs, and whether it succeeded. JDBC, HTTP,
-TLS/JWT, cron parsing, and broker clients live outside the engine.
+The engine runs on Java 25. Applications and workers can use any language that
+supports HTTPS and JSON. A Rust browser console and desktop application provide
+workflow authoring, release review, and runtime administration.
 
-## Implemented
+## Documentation
 
-| Capability | Behavior |
+| Guide | Contents |
 | --- | --- |
-| Graph workflows | Parallel dependency DAGs; named outcomes; nested fork/join graphs inside loops; declared sink; configurable visit bound |
-| Task adapters | Human inbox, machine handlers, and open task kinds through engine ports |
-| Audit and evolution | Actor-attributed history; immutable revisions; suggested mappings and impact previews; keep existing instances on their revisions or migrate atomically across multiple versions |
-| PostgreSQL | Transactional state, retry/lease recovery, schedules, workers, audit hash chains, and outbox |
-| Scheduling | Background recovery, one-shot and timezone-aware UNIX cron schedules, durable catch-up |
-| Distributed workers | Separate HTTPS workers, registration generations, task and membership heartbeats, bounded execution pools |
-| Capacity | Workflow concurrency, cross-instance limits per worker and handler type, priority scheduling |
-| Failure handling | Bounded exponential retries, timeout recovery, dead letters, cancellation, terminal-instance replay |
-| Compensation | Persisted reverse-completion saga steps, including repeated loop visits; retryable compensation and visible failure states |
-| Transport | Setu TCP/TLS and Kafka adapters; manual acknowledgment; transactional outbox with fenced delivery leases and retry |
-| Security | HTTPS, optional mTLS bound to JWT subject, RS256 issuer/audience/time/scope checks, live key/token revocation inputs |
-| Observability | Prometheus counters/duration summaries, queue/task/worker gauges, readiness/liveness endpoints |
-| Operations | Certificate and token provisioning, container distribution, Compose overlays, Kubernetes manifests, CI and JMH |
+| [Runtime and API](docs/runtime.md) | Deployment, environment variables, HTTP endpoints, workers, scheduling, security, and operations |
+| [Workflow execution and evolution](docs/workflow-evolution.md) | Dependency graphs, routed loops, actors, audit history, immutable revisions, and migration plans |
+| [Browser console](kram-console/README.md) | Console setup, shared drafts, workflow publication, human tasks, and monitoring |
+| [Desktop administration](kram-desktop/README.md) | Native profiles, offline execution, promotion, backup and restore, packaging, and releases |
+| [Auth0 sign-in](docs/auth0.md) | Tenant setup, browser and native clients, permissions, sessions, and key rotation |
+| [Architecture](docs/architecture.md) | Module boundaries, engine ports, persistence transactions, leases, and messaging |
+| [Development](docs/development.md) | Toolchains, tests, coverage, CI, Setu compatibility, and benchmarks |
+| [Python integration](examples/python/README.md) | A complete application, worker, audit observer, and optional Kafka consumer |
+| [OpenAPI contract](kram-server/src/main/resources/openapi.yaml) | Request and response schemas for the HTTP API |
 
-PostgreSQL is the runtime database. The in-memory adapter remains available for
-domain tests and the small local demo. Infrastructure dependencies are checked by
-architecture tests.
+## Capabilities
 
-## Build and test
+| Area | Supported behavior |
+| --- | --- |
+| Workflow execution | Dependency DAGs, named outcomes, nested fork/join graphs, bounded loops, human tasks, and custom task kinds |
+| Reliability | Durable leases, worker heartbeats, timeout recovery, bounded exponential retries, dead letters, cancellation, and terminal-instance replay |
+| Compensation | Persisted saga steps in reverse completion order, including repeated loop visits and retryable compensation tasks |
+| Versioning | Immutable definition revisions, shared drafts, impact previews, publication with or without immediate migration, and migration across multiple revisions |
+| Scheduling and capacity | One-shot and timezone-aware UNIX cron schedules, durable catch-up, workflow concurrency, per-worker and handler-type limits, and task priorities |
+| Integration | HTTPS/JSON APIs, Java handler providers, Setu and Kafka adapters, transactional outbox delivery, and broker-independent recovery polling |
+| Security and audit | HTTPS, optional mTLS, scoped RS256 JWTs, Auth0 PKCE sign-in, revocation inputs, and actor-attributed audit hash chains |
+| Administration | Browser and desktop consoles, local offline execution, Prometheus metrics, health endpoints, Compose, and Kubernetes manifests |
 
-Requires JDK 25, Maven 3.9+, and Python 3.10+ for certificate provisioning tests.
+## Quick start
+
+Run the commands below from the repository root. PowerShell examples use
+`curl.exe` to avoid the `curl` alias in Windows PowerShell.
+
+### Prerequisites
+
+| Tool | Required for |
+| --- | --- |
+| JDK 25, including `java` and `keytool` on `PATH` | Building the engine and provisioning development credentials |
+| Maven 3.9+ | Java builds and tests |
+| Python 3.10+ | Development provisioning and repository tooling |
+| Docker with Compose | The container-based runtime below |
+| Rust and Trunk | Building the console locally; Docker builds install these in their build stage |
+
+For the pinned browser toolchain, see the [console build instructions](kram-console/README.md#build-and-verify).
+Desktop packaging has additional [platform prerequisites](kram-desktop/README.md).
+
+### Run the local engine demo
+
+For a first look without a database or broker, run:
 
 ```powershell
-mvn "-Pcoverage,stress" clean verify
-python scripts/check-coverage.py
-./scripts/run-demo.ps1 -SkipBuild
+./scripts/run-demo.ps1
 ```
 
-The suite starts isolated native PostgreSQL and Kafka processes on random local
-ports. No database installation or Docker is needed for these tests. It also
-checks PostgreSQL process restart, competing sessions/workers, cron recovery,
-compensation, HTTPS/mTLS/JWT, and remote task execution. The Setu live test is
-enabled when `KRAM_TEST_SETU_HOST` is set; Setu's Java 26 server is a separate
-project/process. See [development and verification](docs/development.md).
+The script compiles the required modules and executes a four-task dependency
+graph using the in-memory repository. It prints task execution and a completed
+workflow summary. This demo has no HTTP server and does not retain state after exit.
 
-## Run with PostgreSQL
+### Start the durable runtime
 
-Build the runtime distribution and provision local development credentials:
+Build the Java distribution, provision development credentials, and start the
+Compose stack:
 
 ```powershell
 mvn -pl kram-server -am -DskipTests package
 python scripts/provision-dev.py
 docker compose up --build -d
+docker compose ps
 ```
 
-On Linux, export `KRAM_SECRETS_GID=$(id -g)` before Compose so the non-root
-containers can read their mounted group-readable secrets. Provisioning writes
-certificates, a private development CA, JWT signing keys, one-day operator/worker
-tokens, and random passwords beneath ignored `.runtime/`. It never installs the
-CA into system trust. Keep that directory private.
+On Linux, run `export KRAM_SECRETS_GID=$(id -g)` before the Compose command so
+the non-root containers can read their mounted group-readable secrets.
 
-The base stack runs PostgreSQL, an HTTPS API, and a separate machine worker.
-Durable database polling drives execution without a broker. To enable transport:
+Provisioning creates certificates, a private development CA, signing keys,
+one-day operator and worker tokens, and random passwords beneath the ignored
+`.runtime/` directory. It refuses to overwrite an existing directory; skip this
+step if valid credentials are already provisioned. Keep the directory private.
+The script does not add its CA to system trust.
+
+The stack starts PostgreSQL, an HTTPS API with the browser console, and a
+separate Java machine worker. Wait for the server to become healthy before
+submitting work. The API is exposed at `https://localhost:8443`; PostgreSQL data
+is retained in the `postgres-data` volume.
+
+### Submit and inspect a workflow
+
+Submit the [diamond example](examples/diamond.json), which uses the Java
+worker's built-in `echo` handler:
 
 ```powershell
-# Setu's checked-out source defaults to ../Setu; override SETU_SOURCE if needed.
+$token = (Get-Content -Raw .runtime/secrets/admin-token).Trim()
+$submitted = curl.exe --fail-with-body --cacert .runtime/certs/ca.crt -H "Authorization: Bearer $token" -H "Content-Type: application/json" --data-binary "@examples/diamond.json" https://localhost:8443/workflows | ConvertFrom-Json
+$workflowId = $submitted.id
+curl.exe --fail-with-body --cacert .runtime/certs/ca.crt -H "Authorization: Bearer $token" "https://localhost:8443/workflows/$workflowId"
+```
+
+The worker runs `validate`, then makes `a` and `b` eligible in parallel, and
+finishes with `finish`. Repeat the final GET to observe the terminal
+`COMPLETED` status. Each submission creates a new instance; do not automatically
+retry a submission whose response was lost.
+
+The [parallel-loop example](examples/parallel-loop.json) adds a human review
+with `again` and `approve` outcomes. The [saga example](examples/saga.json)
+demonstrates compensation. See the [runtime guide](docs/runtime.md#http-api)
+for human claims, task actions, and API permissions.
+
+### Open the administration tools
+
+Open the [browser console](https://localhost:8443/console/) to author definitions,
+manage drafts, review revisions, and inspect runs. Use the provisioned operator
+JWT for local development, or configure [Auth0](docs/auth0.md) for operator
+sign-in. Browser access tokens stay in memory. Publishing a definition and
+starting an instance are separate actions in the console.
+
+The [Swagger UI](https://localhost:8443/swagger-ui/) provides interactive API
+documentation. Select **Authorize** and paste a bearer JWT without the `Bearer`
+prefix. The contract is also served at
+[`/openapi.yaml`](https://localhost:8443/openapi.yaml).
+Browser access requires trusting the server certificate; follow the
+[local TLS instructions](docs/runtime.md#swagger-ui).
+
+The [desktop application](kram-desktop/README.md) uses the same console with
+native environment profiles, OS credential storage, and a bundled
+Java/PostgreSQL runtime. It supports local execution, encrypted backups, and
+reviewed publication to a selected remote server.
+
+### Stop or troubleshoot the stack
+
+```powershell
+docker compose logs --tail=100 server worker
+docker compose down
+```
+
+Stopping the stack retains database data. Removing its volume deletes that
+data. If requests fail after a day, check the development token expiry and use
+the [credential rotation instructions](docs/runtime.md#security-provisioning-rotation-and-revocation).
+
+## Broker integration
+
+The base Compose stack sets `KRAM_BROKER=none` and uses durable polling. To add
+one of the supported brokers, use its overlay:
+
+```powershell
+# Setu source defaults to ../Setu; set SETU_SOURCE for a different checkout.
 docker compose -f compose.yaml -f compose.setu.yaml up --build -d
 
-# Or a single-node development Kafka broker.
+# Alternatively, start the development Kafka broker.
 docker compose -f compose.yaml -f compose.kafka.yaml up --build -d
 ```
 
-The native runtime defaults to Setu. The base Compose stack explicitly selects
-`none` to keep its dependencies self-contained. Both broker modes retain
-PostgreSQL recovery polling, so a lost wakeup cannot strand durable work.
+The native runtime defaults to Setu; explicitly select `none` for a native
+deployment without a broker. Both broker adapters retain PostgreSQL-backed
+recovery polling. Notifications prompt workers to read state and claim work
+through the API; the engine controls task ownership and completion.
+See [broker operation](docs/runtime.md#broker-operation) for transport settings
+and delivery behavior.
 
-Submit a parallel loop example using the development operator token:
+## Integrate an application or worker
 
-```powershell
-$token = Get-Content -Raw .runtime/secrets/admin-token
-curl.exe --cacert .runtime/certs/ca.crt -H "Authorization: Bearer $token" -H "Content-Type: application/json" --data-binary "@examples/parallel-loop.json" https://localhost:8443/workflows
-```
-
-The two machine branches run concurrently; a human claims the review node and
-selects `again` or `approve`. [API and runtime instructions](docs/runtime.md)
-describe human claims, worker identities, scheduling, security, rotation, metrics,
-database recovery, native launch, and Kubernetes setup.
-
-## Interactive API documentation
-
-With the server running, open [Swagger UI](https://localhost:8443/swagger-ui/)
-to browse the API and try requests. Select **Authorize** and paste a bearer JWT
-without the `Bearer` prefix. The [checked-in OpenAPI YAML](kram-server/src/main/resources/openapi.yaml)
-is also available from the running server at [`/openapi.yaml`](https://localhost:8443/openapi.yaml).
-See [Swagger access and authentication](docs/runtime.md#swagger-ui) for TLS and local development setup.
-
-## Administration workspace
-
-The Rust/Leptos console authors dependency DAGs and routed workflows with named
-outcomes, forks, joins, and bounded loops. It includes a definition catalog,
-versioned shared drafts, reviewed revision publication and instance migration,
-run/audit/worker monitoring, human task actions, and schedule management.
-Publishing and starting a run are separate actions.
-
-Build the runtime with `mvn -Pconsole -pl kram-server -am package` after installing
-the [console toolchain](kram-console/README.md), then open `/console/` on the API
-origin. Docker builds include the console. [Auth0 sign-in](docs/auth0.md) uses
-Authorization Code + PKCE; browser access tokens stay in memory. Operator JWTs
-remain available for development. See [console usage](kram-console/README.md)
-and [workspace milestones](docs/admin-workspace.md).
-
-The [desktop admin app](kram-desktop/README.md) uses the same console with native
-environment profiles, OS credential storage, reviewed remote promotion, and a
-bundled Java/PostgreSQL runtime for durable offline execution. Admins can author
-and test locally, export configuration without credentials, and publish to a
-selected remote server.
-
-## Python application and event examples
-
-The [Python order-processing example](examples/python/README.md) demonstrates an
-application submitting an `order.placed` business event through the API, a Python
-worker validating and pricing the order and writing a receipt, and a consumer
-observing audit events. The application and worker use Python's standard library;
-an optional Kafka consumer reacts to Kram's `workflow.changed` notifications.
+The [Python order-processing example](examples/python/README.md) demonstrates
+submitting a business event, running Python task handlers, and observing audit
+events. With the development API running, execute:
 
 ```powershell
-# With the API running and development credentials provisioned:
 python examples/python/provision-worker.py
 $order = python examples/python/submit.py | ConvertFrom-Json
 python examples/python/worker.py --workflow $order.id
 python examples/python/events.py --workflow $order.id
 ```
 
-The Python worker has its own identity and handler types, so it can run alongside
-the included Java worker. Broker notifications prompt consumers to read state or
-claim work through the API; the engine still owns task execution and durability.
-The example guide includes live observation, Kafka setup, and delivery semantics.
+The Python worker has its own identity and handler types and can run alongside
+the Java worker. The example uses the Python standard library, with an optional
+Kafka consumer dependency. Its guide explains submission semantics, task
+idempotency, live observation, and receipt storage.
 
-## Architecture
+Java workers can install handlers through `TaskHandlerProvider`. Other language
+workers implement the register, claim, start, heartbeat, and complete/fail
+protocol documented in the [HTTP API](docs/runtime.md#http-api).
 
-```text
-HTTPS client / human inbox / local or remote worker
-                         |
-                  engine input ports
-                         |
-              application + domain policy
-                         |
-                  engine output ports
-                         ^
-                         |
-      PostgreSQL / observer / schedule calculator adapters
+## Architecture and execution guarantees
 
-Composition root: kram-server
-Transport adapters: Setu and Kafka, behind broker-neutral contracts
-```
-
-The engine has no runtime library dependencies. Persistence implements
-`WorkflowRepository` and `RuntimeRepository`, which are owned by the engine.
-Broker clients never decide whether a task succeeded: all execution still claims,
-starts, heartbeats, and reports through the engine.
-
-Inbound adapters invoke engine input ports only. `RuntimeOperations` includes
-`RuntimeQueries` and `AuthenticatedTaskOperations`: task ownership, worker
-generation checks, membership-bounded leases, and completion receipts are engine
-policy. HTTP handles authentication, scopes, request conversion, and response
-mapping. Transport JSON is independent of persistence snapshots. Compiled-class
-and Maven dependency tests enforce the layer and module boundaries, including
-fully qualified references and generic signatures.
+The engine owns workflow state and execution policy. HTTP, PostgreSQL, TLS/JWT,
+cron parsing, and broker clients are adapters around engine-owned ports.
+The engine has no runtime library dependencies. Compiled-class and Maven
+dependency tests enforce these boundaries.
 
 | Module | Responsibility |
 | --- | --- |
-| `kram-engine` | Graph state, leases, retries, capacity policy, compensation, version migration, schedules, worker membership, ports |
-| `kram-api` | Local workflow/human adapters, public summaries and audit views |
-| `kram-worker` | Handler/provider contracts, synchronous execution with optional automatic heartbeat, HTTP task client |
-| `kram-persistence` | PostgreSQL JDBC/JSON adapter, schema migration, transactional audit/outbox; in-memory development adapter |
-| `kram-security` | JWT verification/scopes, TLS contexts, development identity provisioning |
-| `kram-broker` | Transport envelope, bounded codec, publish/subscribe/ack contracts |
-| `kram-broker-setu` | Setu's external framed TCP/TLS protocol |
-| `kram-broker-kafka` | Kafka producer and manual-commit consumer adapter |
-| `kram-server` | HTTP/TLS server, scheduler lifecycle, outbox relay, metrics, configuration, standalone server/worker entry points |
-| `kram-benchmark` | Forked JMH scheduling, claims, lease recovery, and workflow throughput |
+| `kram-engine` | Graph state, leases, retries, capacity, compensation, migration, schedules, membership, and ports |
+| `kram-api` | Local workflow and human-task adapters, summaries, and audit views |
+| `kram-worker` | Handler contracts, local execution, automatic heartbeats, and HTTP task client |
+| `kram-persistence` | PostgreSQL schema migrations, transactional snapshots, audit and outbox; in-memory adapter |
+| `kram-security` | JWT verification, scopes, TLS contexts, and development identity tooling |
+| `kram-broker` | Transport envelope, codec, publication, subscription, and acknowledgment contracts |
+| `kram-broker-setu`, `kram-broker-kafka` | Setu and Kafka transport implementations |
+| `kram-server` | Composition roots, HTTP API, recovery lifecycle, outbox relay, metrics, and scheduling |
+| `kram-benchmark` | JMH measurements of scheduling, claims, recovery, and throughput |
+| `kram-console`, `kram-desktop` | Browser administration and native runtime/profile management |
 
-## Execution and durability
+Accepted instance changes persist state, audit events, and outbox intent in one
+transaction. Expiring lease tokens fence stale attempts. Execution timeouts
+remain independent of lease renewal. Revision publication can keep existing
+instances on their definitions or migrate the family atomically; individual
+migration checks the reviewed target revision and instance version.
 
-Each claim acquires an expiring token. Stale attempts and migrated leases cannot
-change state. A task's execution timeout is independent of lease renewal.
-Retries retain the logical execution key; a loop revisit or explicit migration
-reset gets a new key.
+Kram provides **at-least-once execution and delivery**. Handlers must deduplicate
+external effects using their execution idempotency key. Lease fencing cannot
+undo an external write or forcibly stop handler code. Compensation is an explicit
+business operation. Audit hash chains detect inconsistency, but database
+administrators remain trusted.
 
-Every accepted command persists the new immutable snapshot, appended audit
-events, and an outbox wakeup in one transaction. Definition publication locks the
-definition family. Its default `MIGRATE_ALL` mode migrates every instance in that
-transaction; `KEEP_EXISTING` releases the new revision while existing instances
-keep running unchanged. Old instances can later migrate across multiple revisions
-using saved mappings or an explicit direct plan. Previews show effects and blockers;
-instance migrations check the reviewed target and concurrency version. Invalid
-transitions roll back the whole operation. Terminal instances are never reopened.
+The [architecture guide](docs/architecture.md) explains persistence and adapter
+boundaries. The [workflow guide](docs/workflow-evolution.md) defines graph,
+revision, and migration semantics.
 
-Named graph routes can fork only with an explicit matching join. Token contexts
-and join arrivals are persisted by fork visit, so nested branches and repeated
-iterations cannot satisfy each other's joins. A sink completes only when all
-branches have joined. `maxVisits` defaults to 10,000 and bounds accidental loops.
-See [graph and migration semantics](docs/workflow-evolution.md).
+## Development and verification
 
-Machine handlers can name a `compensationType`. Successful visits retain their
-original task input and output in a compensation log. A permanent failure fences
-remaining work and schedules compensation in reverse completion order. Compensation
-uses ordinary claims, timeouts, retries, idempotency keys, and audit events.
+Run Java unit and integration tests with coverage, including stress scenarios:
 
-## Operational guarantees
+```powershell
+mvn "-Pcoverage,stress" clean verify
+python scripts/check-coverage.py
+```
 
-Kram provides at-least-once execution and delivery. Handlers must deduplicate
-external effects using their execution idempotency key. Lease fencing cannot undo
-an external write or forcibly stop arbitrary handler code; compensation is an
-explicit business action.
+Integration fixtures start isolated PostgreSQL and Kafka processes on
+local ports; those tests do not require a database installation or Docker.
+The live Setu test requires a separately configured broker. Console, desktop,
+Python tooling, and benchmark checks are described in the
+[development guide](docs/development.md).
 
-Audit events are append-only through repository contracts and stored with a
-verifiable hash chain. Database administrators remain trusted; the chain is not
-an externally signed ledger. Counters describe the current server process,
-while queue/task/worker gauges are read from durable state.
-
-The included Compose/Kubernetes configurations are development starting points.
-Database replication/backups, identity-provider administration, broker replication,
-certificate issuance policy, and external-side-effect semantics belong to the
-deployment and application using Kram. Container/Kubernetes artifacts require
-their respective runtimes to validate in the target environment.
-
-Further details: [architecture](docs/architecture.md), [runtime/API](docs/runtime.md),
-[workflow evolution](docs/workflow-evolution.md), [development/CI/benchmarks](docs/development.md).
-
-## Development follow-up
-
-The capabilities above are implemented; this README does not define an unfinished
-feature roadmap. CI enforces module coverage floors from combined runtime reports.
-The dedicated Setu compatibility workflow builds a pinned Java 26 broker and checks
-the Java 25 adapter in memory and file modes. Validation on target container and
-Kubernetes runtimes remains deployment follow-up work.
-See [development follow-up](docs/development.md#development-follow-up) for scope.
+Compose and Kubernetes manifests are deployment starting points. Configure
+database backups, certificate issuance, identity-provider permissions, broker
+availability, and application idempotency for the target environment. Container
+and installer behavior should be validated on the platforms used for deployment.

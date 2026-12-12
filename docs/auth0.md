@@ -6,6 +6,19 @@ API and applications in your tenant, then supply the public identifiers below.
 Kram never needs an SPA/native client secret. Auth0 documents this flow for
 [public applications](https://auth0.com/docs/get-started/authentication-and-authorization-flow/authorization-code-flow-with-pkce/add-login-using-the-authorization-code-flow-with-pkce).
 
+## Contents
+
+- [Tenant and application setup](#tenant-and-application-setup)
+- [Server settings](#server-settings)
+- [Session and verification behavior](#session-and-verification-behavior)
+- [Troubleshooting](#troubleshooting)
+- [Verification](#verification)
+
+Complete the [runtime deployment](runtime.md) first and decide the final HTTPS
+console origin. You need permission to configure the Auth0 tenant, API, public
+applications, and operator assignments. The browser and desktop use separate
+client registrations against the same Kram API audience.
+
 ## Tenant and application setup
 
 1. Create an Auth0 API with a unique identifier for this Kram environment, such as
@@ -13,9 +26,9 @@ Kram never needs an SPA/native client secret. Auth0 documents this flow for
    audience, not a URL that Kram fetches.
 2. Add the API permissions `definition:write`, `workflow:read`, `workflow:write`,
    `audit:read`, `ops:read`, `schedule:write`, `task:claim`, and `task:act`.
-   The task permissions enable the human-task controls. Assign the appropriate permissions
-   to operator roles and users. Enable RBAC for the API: Kram authorizes the JWT's
-   `scope` claim, which Auth0 then limits to requested permissions assigned to that
+   The task permissions enable the human-task controls. Assign appropriate
+   permissions to operator roles and users. Enable RBAC for the API: Kram authorizes
+   the JWT's `scope` claim, which Auth0 then limits to requested permissions assigned to that
    user. Kram does not substitute the broader `permissions` claim for scopes.
    See [Auth0 API RBAC](https://auth0.com/docs/get-started/apis/enable-role-based-access-control-for-apis).
 3. Create a **Single Page Application** with Authorization Code enabled and public
@@ -41,7 +54,8 @@ session. See [Auth0 logout redirects](https://auth0.com/docs/authenticate/login/
 
 ## Server settings
 
-Set these alongside the existing PostgreSQL, TLS, and broker configuration:
+Set these in the server process alongside its PostgreSQL, TLS, and broker
+configuration. The PowerShell example configures a native launch:
 
 ```powershell
 $env:KRAM_AUTH0_DOMAIN = 'your-tenant.us.auth0.com'
@@ -51,6 +65,15 @@ $env:KRAM_AUTH0_AUDIENCE = 'https://kram.example.com/api'
 # Optional; this is the default. Do not request offline_access.
 $env:KRAM_AUTH0_SCOPES = 'openid definition:write workflow:read workflow:write audit:read ops:read schedule:write task:claim task:act'
 ```
+
+The domain, SPA client ID, and audience are required whenever Auth0 is enabled.
+The desktop client ID is optional until native sign-in is needed. Requested
+scopes must include `openid`; Kram rejects `offline_access`. Requesting a scope
+does not assign it to an operator.
+
+For Compose or Kubernetes, add these settings to the server service or Deployment
+environment. The supplied manifests do not forward host `KRAM_AUTH0_*` variables
+automatically. Restart the server after changing Auth0 settings.
 
 `KRAM_AUTH0_DOMAIN` accepts an HTTPS tenant/custom-domain host, optionally prefixed
 with `https://`. It cannot contain user information, a nonstandard port, a path,
@@ -75,6 +98,8 @@ apply to the Kram server.
 
 ## Session and verification behavior
 
+### Browser session
+
 The browser generates independent cryptographic state, nonce, and PKCE verifier
 values. A single-use transaction lasts ten minutes in the current tab's
 `sessionStorage`. Callback parameters are removed from the address bar before
@@ -89,21 +114,34 @@ identity, and required scopes. Tokens with unsuitable algorithms or keys are
 rejected. Auth0 explains the API-side checks in
 [access-token validation](https://auth0.com/docs/secure/tokens/access-tokens/validate-access-tokens).
 
-Access tokens are held in memory, never in local/session storage or draft files.
-The console requests no refresh token. A token is cleared when it expires, when
+Browser access tokens are held in memory, never in local/session storage or draft
+files. The console requests no refresh token. A token is cleared when it expires, when
 the user signs out, or when the page reloads. Browser retention is also capped at
 24 hours even if the tenant allows longer tokens. Applied draft data is preserved
 separately in session storage during sign-in/sign-out redirects; unapplied task
 edits must be applied or discarded first. Reloadable user drafts contain no
 operator-session credentials.
 
+### Desktop session
+
+The desktop app opens the system browser and receives the authorization callback
+on `127.0.0.1:43821`. It verifies the ID token and stores only the access token in
+the operating system's credential store, associated with the selected profile
+and normalized HTTPS origin. Profile exports contain no tokens. The native
+sign-in flow requests no refresh token; sign in again when the API rejects an
+expired token. See [desktop profiles and sign-in](../kram-desktop/README.md).
+
+### Signing keys and revocation
+
 The server caches public signing keys for five minutes. An unknown key ID can
 trigger one early refresh, rate-limited to once per thirty seconds. Fresh cached
 keys survive a brief IdP outage, but expired keys fail closed. HTTPS redirects,
 oversized JWKS responses, duplicate IDs, private keys, weak RSA keys, and unsuitable
-signing keys are rejected. Consequently, manual key revocation reaches an active
-server within at most five minutes. These limits follow Auth0's guidance on
-[JWKS caching and rotation](https://auth0.com/docs/secure/tokens/json-web-tokens/json-web-key-sets).
+signing keys are rejected. Once a revoked key is removed from the tenant's JWKS,
+Kram will stop accepting its cached copy within the five-minute cache lifetime.
+These are Kram's cache limits; see Auth0's
+[JWKS caching and rotation guidance](https://auth0.com/docs/secure/tokens/json-web-tokens/json-web-key-sets)
+for provider behavior.
 
 Local Kram tokens still require `jti`. Auth0 mode alone accepts Auth0 tokens that
 omit it; their revocation identity is `sha256:` followed by the lowercase SHA-256
@@ -111,16 +149,34 @@ hex digest of the compact access token. Tokens that include `jti` retain that
 identifier. Put the relevant ID on its own line in `KRAM_JWT_REVOKED` to revoke the
 token without restarting Kram. Treat access tokens as credentials when computing
 a digest; do not place them in command-line arguments, shell history, or logs.
+`IdentityTool revoke` extracts `jti` and therefore does not generate the fallback
+digest for Auth0 tokens without that claim.
+
+### Worker identities
 
 Auth0 user tokens default to the `human` actor kind. Client-credentials tokens
 default to `service`; a trusted Auth0 Action may set the
 `https://kram.dev/actor_kind` claim to `worker`, `service`, or `human`. Existing
 `actor_kind` claims remain supported. Worker integrations need their own approved
 machine identity and `worker:register`, `task:claim`, and `task:act` permissions.
+The included polling workers also need `workflow:read` to discover active runs.
 The console requests human task claim/action scopes, but never `worker:register`.
-A worker's configured ID must match its JWT
-subject. Auth0 mode does not accept the development provisioning script's locally
+A worker's configured ID must match its JWT subject. Auth0 mode does not accept
+the development provisioning script's locally
 signed tokens.
+
+## Troubleshooting
+
+| Symptom | Check |
+| --- | --- |
+| Server rejects Auth0 configuration | Provide domain, SPA client ID, and audience together. Remove all nonempty `KRAM_AUTH0_*` settings to return to file-based verification. |
+| Console offers only development JWT entry | Read `/console/auth/config` and confirm Auth0 is enabled on the server actually serving the console. |
+| Auth0 rejects the browser callback or logout redirect | Register the exact console URL, including `/console/`, in the appropriate SPA URL settings. |
+| Browser code exchange or key lookup fails | Check allowed origins, tenant domain, browser network errors, and the deployed content security policy. |
+| Desktop cannot start sign-in | Configure the separate native client and callback; ensure another process is not using local port `43821`. |
+| Sign-in succeeds but an API action returns `403` | Check requested scopes and the user's assigned API permissions. Kram reads `scope`, not `permissions`. |
+| API returns `401` | Check the token's issuer, API audience, expiry, and revocation identity. Locally signed development tokens are invalid in Auth0 mode. |
+| Previously valid tokens fail during a tenant outage | Cached keys are usable only until their five-minute expiry; restore access to the configured JWKS endpoint. |
 
 ## Verification
 

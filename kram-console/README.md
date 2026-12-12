@@ -1,4 +1,4 @@
-# Kram workflow designer and administration console
+# Workflow designer and administration console
 
 The Rust/Leptos console authors dependency DAGs and routed workflows, manages
 shared drafts and revisions, and operates runs, human tasks, workers, and schedules.
@@ -9,8 +9,20 @@ scheduling, and execution. Publishing a definition never implicitly starts a run
 The same UI is used by the [native administration app](../kram-desktop/README.md),
 which adds server profiles, OS credential storage, local Java/PostgreSQL execution,
 encrypted backup/restore, and reviewed promotion between environments.
-See [the administration workspace guide](../docs/admin-workspace.md) for deployment
-and milestone details.
+
+## Contents
+
+- [Build and verify](#build-and-verify)
+- [Development server](#development-server)
+- [Operator identity and scopes](#operator-identity-and-scopes)
+- [Author and release a workflow](#author-and-release-a-workflow)
+- [Catalog and shared drafts](#catalog-and-shared-drafts)
+- [Release subsequent revisions](#release-subsequent-revisions)
+- [Runs, audit, and human tasks](#runs-audit-and-human-tasks)
+- [Workers and schedules](#workers-and-schedules)
+- [Native administration](#native-administration)
+- [Troubleshooting](#troubleshooting)
+- [Manual acceptance flow](#manual-acceptance-flow)
 
 ## Build and verify
 
@@ -30,10 +42,18 @@ trunk build --release
 Trunk writes production assets to `dist/`, with URLs under `/console/`.
 `NO_COLOR=true` avoids Trunk rejecting the value `1` used by some shells.
 On Unix, use `NO_COLOR=true trunk build --release`.
-From the repository root, `mvn -Pconsole -pl kram-server -am verify` builds and
-packages the assets and checks their production serving behavior. Open `/console/`
-on that Kram server. Its CSP authorizes the generated loader and WebAssembly
-compilation; `.wasm` responses use `application/wasm`.
+From the repository root, build and package the console with the Java server:
+
+```powershell
+mvn -Pconsole -pl kram-server -am verify
+```
+
+This requires the [Java development prerequisites](../docs/development.md) and
+checks production asset serving. Start the packaged server using the
+[runtime guide](../docs/runtime.md), then open `/console/` on its HTTPS origin.
+The server's content security policy authorizes the generated loader and
+WebAssembly compilation; `.wasm` responses use `application/wasm`. A server built
+without the `console` profile does not automatically include browser assets.
 
 Native Rust tests cover JSON precision and round trips, graph reference changes,
 draft metadata, publication/migration review gates, exact instance versions, and
@@ -42,7 +62,8 @@ native bridge calls stay behind `src/api.rs`.
 
 ## Development server
 
-`trunk serve` provides an authoring preview at `http://127.0.0.1:8080/console/`.
+Run the commands in this section from `kram-console/`. `trunk serve` provides an
+authoring preview at `http://127.0.0.1:8080/console/`.
 To exercise API actions, run a loopback-only Kram development API on port 8081 and
 use the included proxy configuration:
 
@@ -235,6 +256,22 @@ acknowledge the destination and mapping, then **Publish reviewed promotion**.
 Promotion uses `KEEP_EXISTING` and never starts a run. See the
 [desktop build, runtime lifecycle, backup, and promotion guide](../kram-desktop/README.md)
 for packaging and operational details.
+
+## Troubleshooting
+
+| Symptom | Action |
+| --- | --- |
+| `/console/` is unavailable | Build the server with `-Pconsole` and start that distribution. Confirm Trunk produced `kram-console/dist/`. |
+| Development API requests fail | Confirm the loopback API is listening on the port in `Trunk.dev.toml`; its default is `8081`. Use a development JWT and check the proxy routes. |
+| An action returns HTTP 401 or 403 | Sign in again if the token expired. Check the required scopes above, the actor kind for human tasks, and any server mTLS requirement. |
+| A shared draft save returns HTTP 409 | Keep the local edits, reopen and reconcile the server version, or use **Save as new draft**. |
+| A revision or instance migration review becomes stale | Refresh server state and preview again. Recheck the target revision and acknowledge the new impacts. |
+| **Run** is disabled after editing | Apply and publish the next revision, or restore the exact published definition. Unsaved edits are not executable releases. |
+| A human claim disappears after a reload or environment change | The browser clears its in-memory claim state. Check the server's task status and lease expiry before claiming work again. |
+
+See [Auth0 setup](../docs/auth0.md) for callback/origin configuration and token
+verification, and [workflow evolution](../docs/workflow-evolution.md) for revision
+and migration constraints.
 
 ## Manual acceptance flow
 

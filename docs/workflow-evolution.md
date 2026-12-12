@@ -1,12 +1,38 @@
 # Graph workflows and evolution
 
-Kram distinguishes workflow definitions (immutable name/revision pairs) from
-instances (UUIDs with execution state and an independent concurrency version).
-Revision 1 can be registered without a run through `POST /definitions`, or by
-the first submission. Later submissions must use the exact
-current definition. Changes use `WorkflowOperations.publish`, never an in-place edit.
+This guide explains execution graphs, task identities, revision publication, and
+the migration of existing workflow instances. For interactive authoring, see the
+[console guide](../kram-console/README.md). For request schemas and authentication,
+use the [HTTP API reference](runtime.md#http-api).
+
+## Contents
+
+- [Definitions, drafts, and instances](#definitions-drafts-and-instances)
+- [Long-running instances and older revisions](#long-running-instances-and-older-revisions)
+- [Graph execution](#graph-execution)
+- [Task adapters and actors](#task-adapters-and-actors)
+- [Instance audit trail](#instance-audit-trail)
+- [Previewing a workflow change](#previewing-a-workflow-change)
+- [Mandatory migration mappings](#mandatory-migration-mappings)
+
+## Definitions, drafts, and instances
+
+| Object | Identity and version | Lifecycle |
+| --- | --- | --- |
+| Draft | UUID and independent draft `version` | Editable definition/editor JSON; can be incomplete and creates no execution |
+| Definition | Workflow `name` and immutable `revision` | Validated executable configuration; each successor is published as a new revision |
+| Instance | UUID and independent concurrency `version` | A run pinned to a definition revision, with task visits, leases, and audit history |
+
+Revision 1 can be registered without starting a run through `POST /definitions`,
+or registered by the first submission to `POST /workflows`. Later submissions
+must use the exact current definition. Publish changes through
+`POST /definitions/{name}/versions` or the `WorkflowOperations.publish` Java port.
 Definition history retains every revision, migration plan, author, and timestamp.
-Instances can remain on older revisions while new revisions are published.
+
+Saving a draft, publishing a definition, and starting a run are separate actions.
+An instance can continue on an older revision after a new revision is published.
+Never substitute a definition revision for an instance or draft concurrency
+version when applying a reviewed change.
 
 ## Long-running instances and older revisions
 
@@ -15,7 +41,7 @@ preview accept a `mode`:
 
 | Mode | Existing instances | New submissions, schedules, and replays |
 | --- | --- | --- |
-| `MIGRATE_ALL` (default for compatibility) | Migrate the entire family atomically, including instances several revisions behind | Use the new revision |
+| `MIGRATE_ALL` (API default) | Migrate the entire family atomically, including instances several revisions behind | Use the new revision |
 | `KEEP_EXISTING` | Continue using their own immutable definition and current execution state | Use the new revision |
 
 For long-running workflows, use `KEEP_EXISTING` to release new business logic
@@ -29,6 +55,7 @@ To preview an instance that is two or more versions behind, call:
 
 ```http
 POST /workflows/{id}/migration/preview
+Authorization: Bearer <operator-token>
 Content-Type: application/json
 
 {}
@@ -45,6 +72,7 @@ Apply the reviewed target with the exact returned instance version:
 
 ```http
 POST /workflows/{id}/migrate
+Authorization: Bearer <operator-token>
 Content-Type: application/json
 
 {"targetRevision": 3, "expectedVersion": 7}
@@ -79,14 +107,21 @@ the displayed task impacts are not a replacement direct plan.
 For a family containing v1, v2, and v3 instances, `MIGRATE_ALL` publication of v4
 evaluates each instance's complete route to v4 before committing. One incompatible
 instance rolls back that publication. Use `KEEP_EXISTING` to release v4 independently,
-then migrate individual instances with suitable plans. No database schema change
-is required; the existing definition history and instance snapshots retain the
-information needed after a server restart.
+then migrate individual instances with suitable plans. Definition history and
+instance snapshots retain the information needed to continue after a server restart.
 
 ## Graph execution
 
-For parallel DAGs, use `TaskDefinition.dependencies`. A node becomes eligible only
-when every dependency succeeds. This preserves the existing fork/join scheduler.
+Choose one execution model per definition:
+
+| Model | Configuration | Use case |
+| --- | --- | --- |
+| Dependency DAG | Task `dependencies`; `graph` is `null` | Acyclic prerequisites, parallel branches, and dependency joins |
+| Routed graph | `graph` with named outcome edges; all task `dependencies` are empty | Conditional paths, bounded loops, and explicit fork/join pairs |
+
+For a dependency DAG, a node becomes eligible only when every dependency succeeds.
+Cycles are rejected during definition validation. The
+[diamond example](../examples/diamond.json) demonstrates parallel dependencies.
 
 For outcome routing and loops, provide a `WorkflowGraph`. Its tasks have empty
 dependency sets. Edges have `from`, `outcome`, and `to` fields. Multiple destinations
@@ -113,11 +148,14 @@ Routed graphs persist active branch contexts and join arrivals by fork visit.
 branches of that fork visit arrive. Nested forks carry a stack of contexts, and
 loops create fresh fork visit IDs. Branches must reach their declared join before
 exiting to the sink or revisiting that fork. Concurrent visits to a shared node
-without an explicit join are rejected. See `examples/parallel-loop.json`.
+without an explicit join are rejected. See the
+[parallel loop example](../examples/parallel-loop.json).
 
-`maxVisits` bounds routed execution and defaults to 10,000 successful node visits.
-Exceeding it fails the workflow and runs configured compensation. Waiting for a
-human consumes no visits, but its ordinary task timeout and lease still apply.
+`maxVisits` bounds routed execution. The Java convenience constructors use 10,000;
+JSON definitions must supply a positive `maxVisits` and a `forkJoins` object,
+which can be empty. Reaching the limit before the sink fails the workflow and
+runs configured compensation. Waiting for a human consumes no visits, but the
+ordinary task lease and execution timeout still apply.
 
 Each node visit gets a fresh execution key, independent of retries. The handler's
 idempotency key is `workflowId/executionKey`. Retries retain it; another loop visit
@@ -127,8 +165,9 @@ remain fenced. Deduplication of external side effects remains the handler's job.
 
 ## Task adapters and actors
 
-`TaskDefinition.kind` is an open string, defaulting to `"machine"` in the existing
-constructor. `type` selects a handler within the kind. Adding a human, webhook,
+`TaskDefinition.kind` is an open string. Java convenience constructors default it
+to `"machine"`; JSON task definitions must supply it explicitly. `type` selects a
+handler within the kind. Adding a human, webhook,
 external-agent, or other adapter does not require changing the engine state machine.
 
 `LocalWorker` claims only machine tasks. `HumanTaskApi` claims only human tasks and
@@ -139,8 +178,9 @@ suitable lease and timeout, or heartbeats, just like other work.
 
 Actor identity is supplied by a trusted inbound adapter. A claimant's identity is
 retained for later commands using its lease token. The HTTP adapter verifies JWT
-identity/scopes, optionally binds mTLS SAN to that identity, checks task ownership,
-and fences worker membership generations. Local Java adapters remain trusted
+identity/scopes and optionally binds the mTLS SAN to that identity. It then calls
+the engine's `AuthenticatedTaskOperations` port, which checks task ownership and
+fences worker membership generations. Local Java adapters remain trusted
 in-process entry points.
 
 ## Instance audit trail
@@ -165,19 +205,53 @@ still loses its data on process exit.
 ## Previewing a workflow change
 
 Consumers can publish a successor revision while instances are running, waiting
-for a human, retrying, compensating, or already terminal. Start with a read-only
-preview before publishing:
+for a human, retrying, compensating, or already terminal. Use this review sequence:
+
+1. Prepare a complete successor definition with the same name and revision
+   `current + 1`.
+2. Choose `KEEP_EXISTING` or `MIGRATE_ALL` explicitly and request a preview.
+3. Review the suggested mapping, affected instances, reset work, and blockers.
+4. Edit the mapping and preview again until it matches the intended business change.
+5. Publish the same definition, mapping, and mode. Refresh the preview if the
+   server rejects a conflict or a newly incompatible instance.
+
+For example, the following complete candidate assumes `approval` already has
+revision 1. It proposes a single human review task and keeps existing runs on
+their current definitions:
 
 ```http
 POST /definitions/approval/versions/preview
-Authorization: Bearer <designer token>
+Authorization: Bearer <operator-token>
 Content-Type: application/json
 
-{"definition": {"name": "approval", "revision": 2, "tasks": ["..."], "concurrencyLimit": 1}}
+{
+  "mode": "KEEP_EXISTING",
+  "definition": {
+    "name": "approval",
+    "revision": 2,
+    "concurrencyLimit": 1,
+    "tasks": [{
+      "id": "review",
+      "kind": "human",
+      "type": "approval",
+      "dependencies": [],
+      "input": {"message": "Review this request"},
+      "timeout": "PT30M",
+      "retryPolicy": {
+        "maxAttempts": 3,
+        "initialDelay": "PT1S",
+        "multiplier": 2,
+        "maxDelay": "PT30S"
+      },
+      "priority": 0,
+      "compensationType": null
+    }],
+    "graph": null
+  }
+}
 ```
 
-Supply a complete valid definition in place of the abbreviated example. The
-endpoint requires `definition:write`, like publication. Omit `migration` to get a
+The endpoint requires `definition:write`, like publication. Omit `migration` to get a
 suggested mapping: identical tasks with the same ID keep their results, changed
 tasks with the same ID reset, removed IDs are explicitly removed, and new IDs
 become new work. Renames and business equivalence require review; a changed timeout
@@ -223,14 +297,18 @@ request time and memory.
 Java consumers can use `WorkflowApi.preview(next, null, actor)` or the
 `WorkflowOperations.preview` input port. Use `preview.migration()` as the starting
 point for an explicit plan passed to `publish`. The Python example provides the
-same flow from the command line:
+same flow from the command line. Run these commands from the repository root
+after configuring the [example credentials](../examples/python/README.md):
 
 ```powershell
-python examples/python/migrate.py --definition next-definition.json --plan-out migration.json
+python examples/python/migrate.py --definition next-definition.json --keep-existing --plan-out migration.json
 # Review migration.json and the preview, then validate the reviewed mapping:
-python examples/python/migrate.py --definition next-definition.json --migration migration.json
-python examples/python/migrate.py --definition next-definition.json --migration migration.json --publish
+python examples/python/migrate.py --definition next-definition.json --migration migration.json --keep-existing
+python examples/python/migrate.py --definition next-definition.json --migration migration.json --keep-existing --publish
 ```
+
+Omit `--keep-existing` in all three commands only when intentionally reviewing and
+publishing a `MIGRATE_ALL` change.
 
 The script uses the standard example connection options (`--url`, `--token-file`,
 `--ca-file`, and optional mTLS files). It prints the preview as JSON and exits with
@@ -246,15 +324,15 @@ published revision of that family. Its `MigrationPlan.nodes` must cover exactly
 every source node. Each decision
 selects one of these policies:
 
-| Decision | Meaning |
-| --- | --- |
-| `Node.keep("newId")` | Map or rename the node; retain successful output and execution identity |
-| `Node.reset("newId")` | Reset to a fresh execution identity and discard the current output |
-| `Node.remove()` | Remove the old node explicitly |
-| Unmapped new node | Introduce fresh pending work |
+| Java decision | JSON entry under the source node ID | Meaning |
+| --- | --- | --- |
+| `Node.keep("newId")` | `{"target":"newId","reset":false}` | Map or rename the node; retain successful output and execution identity |
+| `Node.reset("newId")` | `{"target":"newId","reset":true}` | Reset to a fresh execution identity and discard the current output |
+| `Node.remove()` | `{"target":"","reset":false}` | Remove the old node explicitly |
+| Unmapped new node | No source entry | Introduce fresh pending work |
 
 Targets must exist and be unique; merges and splits require explicit application
-logic outside this initial migration format. Preserving a success is the author's
+logic outside the migration format. Preserving a success is the author's
 assertion that the output is still valid under the new task definition. Reset nodes
 whose changed input or business logic invalidates their previous result.
 

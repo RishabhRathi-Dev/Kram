@@ -1,11 +1,47 @@
 # Development, CI, and benchmarks
 
-Use JDK 25 and Maven 3.9 or newer. Set `JAVA_HOME` to the JDK and put Maven and
-`$JAVA_HOME/bin` on your PATH. No running database or broker is required for the
-small local demo. The runtime server uses PostgreSQL. Integration tests start
-isolated native PostgreSQL and Kafka processes and provision temporary TLS
-certificates using Python 3.10+ and JDK keytool. No Docker installation is required
-for these tests; Maven downloads the native PostgreSQL binaries on first use.
+This guide covers local builds, verification, CI, and performance measurement.
+Run commands from the repository root unless a different directory is shown.
+For server configuration and deployment, see the [runtime guide](runtime.md).
+
+## Contents
+
+- [Prerequisites and first build](#prerequisites-and-first-build)
+- [Tests](#tests)
+- [Coverage and architecture checks](#coverage-and-architecture-checks)
+- [Console and desktop development](#console-and-desktop-development)
+- [Maintaining API and schema contracts](#maintaining-api-and-schema-contracts)
+- [GitHub Actions](#github-actions)
+- [Live Setu verification](#live-setu-verification)
+- [JMH benchmarks](#jmh-benchmarks)
+- [IntelliJ IDEA](#intellij-idea)
+
+## Prerequisites and first build
+
+| Tool | Requirement |
+| --- | --- |
+| Java | JDK 25, with `JAVA_HOME` pointing to the JDK and its `bin` directory on `PATH` |
+| Maven | 3.9 or newer, available as `mvn` |
+| Python | 3.10 or newer for certificate provisioning and verification tooling |
+| PowerShell | Required for the included `.ps1` launch scripts |
+| Rust and Trunk | Required only for console/desktop work; use the pinned toolchains in their module guides |
+
+The demo needs no running database or broker. Runtime integration tests start
+isolated native PostgreSQL and Kafka processes, and provision temporary TLS
+certificates using Python and JDK `keytool`. Docker is not required. Maven
+downloads dependencies and native PostgreSQL binaries on first use, so a fresh
+checkout needs access to the configured artifact repositories.
+
+```powershell
+java -version
+mvn -version
+python --version
+mvn clean verify
+./scripts/run-demo.ps1 -SkipBuild
+```
+
+The demo exits after its workflow completes. For a persistent API and separate
+worker, follow the [runtime setup](runtime.md).
 
 ## Tests
 
@@ -17,7 +53,8 @@ for these tests; Maven downloads the native PostgreSQL binaries on first use.
 | `mvn -Pstress clean verify` | Normal suite plus concurrent workers with 2, 8, and 16 threads |
 | `mvn "-Pcoverage,stress" clean verify` | All correctness checks, stress checks, and coverage together |
 | `python scripts/check-coverage.py` | Enforce module floors from the combined report after a coverage build |
-| `python -m unittest discover -s scripts/tests -v` | Benchmark summaries, coverage gates, and Setu harness validation (standard library only) |
+| `python -m unittest discover -s scripts/tests -v` | Benchmark summaries, coverage gates, Setu harness, and desktop release/publishing tooling (standard library only) |
+| `python -m unittest discover -s examples/python/tests -v` | Python worker, event consumer, and migration examples |
 
 Surefire runs `*Test`; Failsafe runs `*IT` during `integration-test` and verifies
 results during `verify`. Always use `verify` for integration tests. The `stress`
@@ -32,13 +69,23 @@ deadlines and retry contention explicitly surfaced by the application port.
 Reports:
 
 * Unit/architecture/contract tests: each module's `target/surefire-reports/`
+* Integration tests: each participating module's `target/failsafe-reports/`
 * Runtime/recovery/stress tests: `kram-server/target/failsafe-reports/`
-* Per-module coverage: `target/site/jacoco/index.html`
-* Combined engine/API/worker/persistence/server coverage:
+* Per-module coverage: each module's `target/site/jacoco/index.html`
+* Combined runtime coverage:
   `kram-server/target/site/jacoco-aggregate/index.html`
 
-The coverage profile produces reports; CI then runs scripts/check-coverage.py to
-enforce config/coverage-gates.json. Run both locally to reproduce that gate.
+## Coverage and architecture checks
+
+The coverage profile produces reports; CI then runs `scripts/check-coverage.py` to
+enforce [module coverage floors](../config/coverage-gates.json). Run both locally
+to reproduce that gate:
+
+```powershell
+mvn -Pcoverage clean verify
+python scripts/check-coverage.py
+```
+
 Per-module coverage contains that module's own tests; the combined runtime report
 also includes code exercised through integration tests. A clean build avoids
 accumulating data from older runs. Missing modules/counters, empty counters,
@@ -48,7 +95,7 @@ compared before display rounding.
 | Module | Minimum lines | Minimum branches |
 | --- | ---: | ---: |
 | Engine | 90% | 70% |
-| Local API | 75% | No branches |
+| Local API | 75% | Not gated |
 | Worker | 70% | 45% |
 | Persistence | 85% | 60% |
 | Security | 60% | 45% |
@@ -58,7 +105,7 @@ compared before display rounding.
 
 These floors protect the measured baseline with room for platform differences;
 they are not coverage targets. Setu has its own live-test gate of 90% lines and
-50% branches in config/setu-coverage-gates.json, because the normal suite skips the
+50% branches in [its coverage configuration](../config/setu-coverage-gates.json), because the normal suite skips the
 external broker. Benchmark harness code is outside correctness coverage gates.
 
 Architecture checks use the JDK Class-File API without adding a runtime library.
@@ -66,51 +113,98 @@ They enforce module dependencies, domain/application/port direction, inbound
 adapter isolation, and composition-root wiring. Negative fixtures verify detection
 of fully qualified field types and generic references, which import-only checks miss.
 
-## Development follow-up
-
-The README's capability list is implemented. Coverage gates and automated live
-Setu verification are in place. Remaining deployment verification has the following
-explicit boundaries:
-
-* Validate Docker/Compose overlays and Kubernetes manifests in the target runtimes,
-  including mounted credentials and remote workers. JVM tests do not validate those deployments.
-
 New orchestration behavior belongs in domain/application code behind engine-owned
 ports. Adapters implement infrastructure details; composition roots wire them.
 
-The [Rust workflow designer handoff](workflow-designer.md) records the original
-design. The console now covers authoring, revisions, operations, and Auth0;
-see [console development](../kram-console/README.md) and the
-[desktop administration workspace](../kram-desktop/README.md).
-`mvn -Pcoverage,console clean verify` also builds and packages the pinned Rust client
-and checks its actual assets, Wasm MIME type, and production content security policy.
-Run `cargo test --locked` and `cargo fmt --check` from `kram-console/` for the
-browser model and formatting checks. CI runs these checks on Linux and Windows.
-The native administration core is checked with `cargo test --locked
---no-default-features` and `cargo fmt --check` from `kram-desktop/` on both hosts.
+## Console and desktop development
+
+Install the toolchains documented in the [console guide](../kram-console/README.md)
+and [desktop guide](../kram-desktop/README.md). The Maven `console` profile builds
+and packages the pinned Rust client, then checks the assets, Wasm MIME type, and
+production content security policy:
+
+```powershell
+mvn "-Pcoverage,console" clean verify
+python scripts/check-coverage.py
+```
+
+Run browser model and formatting checks from `kram-console/`:
+
+```powershell
+cargo fmt --check
+cargo test --locked
+```
+
+Run native core checks from `kram-desktop/`:
+
+```powershell
+cargo fmt --check
+cargo test --locked --no-default-features
+```
+
+CI runs both sets of Rust checks on Linux and Windows.
 Linux needs `libdbus-1-dev` and `pkg-config` to compile the credential-store adapter;
 core tests do not require a running Secret Service session.
 
-Windows CI additionally packages the desktop with bundled Java/PostgreSQL and
-runs `python scripts/verify-desktop.py --executable
-kram-desktop/target/release/kram-offline.exe`. This checks authenticated execution,
-encrypted backup/restore, wrong-passphrase preservation, and restart durability
-using the actual bundled executables. Linux/macOS desktop packaging needs
-verification on the corresponding host; core tests alone do not verify installers.
+After packaging the Windows desktop, run the same bundled-runtime verification
+as CI from the repository root:
+
+```powershell
+python scripts/verify-desktop.py --executable kram-desktop/target/distribution/KramAdmin/kram-offline.exe --bundle kram-desktop/target/distribution/KramAdmin/runtime
+```
+
+This checks authenticated execution, encrypted backup/restore, wrong-passphrase
+preservation, and restart durability with the distributed Java/PostgreSQL
+executables. Installer packaging and release commands are maintained in the
+[desktop guide](../kram-desktop/README.md). Validate Linux/macOS packaging on the
+corresponding host; native core tests alone do not verify installers.
+
+## Maintaining API and schema contracts
+
+When changing an HTTP operation, update the JSON sources under
+[`docs/openapi/`](openapi/) and regenerate the bundled specification:
+
+```powershell
+python -m pip install -r scripts/requirements-openapi.txt
+python scripts/generate-openapi.py
+```
+
+Review the changes to
+[`openapi.yaml`](../kram-server/src/main/resources/openapi.yaml) alongside the
+server change. The generator validates bundled references and operation IDs;
+`SwaggerDocumentationTest` checks the served contract during the Maven suite.
+
+Database schema changes belong in a new versioned SQL migration under
+`kram-persistence/src/main/resources/db/`, registered in
+`PostgresWorkflowRepository`. Do not rewrite an applied migration: startup checks
+its checksum. Extend repository contracts and schema-upgrade tests to cover both
+new installations and upgrades from an existing database.
 
 ## GitHub Actions
 
-`.github/workflows/ci.yml` runs on pushes, pull requests, and manual dispatch:
+The [CI workflow](../.github/workflows/ci.yml) runs on pushes, pull requests, and
+manual dispatch:
 
-1. Linux and Windows run the full normal suite, coverage gates, packaging, and the local demo.
-2. After those pass, Linux runs the stress suite and JMH smoke checks in separate jobs.
-3. Test, coverage, and benchmark artifacts are uploaded. The benchmark job also writes
-   a readable summary and records JVM/OS/CPU details.
+1. Generate the OpenAPI YAML and pass that artifact to verification jobs.
+2. On Linux and Windows, check the Rust console/native core, run the Java suite
+   with coverage and console packaging, enforce coverage floors, run Python
+   tooling/example checks, and execute the local demo.
+3. On Windows, package and verify the desktop distribution, then upload installer,
+   portable ZIP, checksum, and release metadata artifacts.
+4. After verification passes, run concurrent-worker stress tests and JMH checks in
+   separate Linux jobs. Upload test/coverage reports and benchmark results,
+   including a readable summary and JVM/OS/CPU details.
+5. For a `desktop-v*` tag push, publish the verified desktop release after
+   verification, stress, and benchmark jobs pass.
 
 Use **Actions -> CI -> Run workflow -> full_benchmarks** for longer JMH runs with
 the GC profiler. Smoke checks run otherwise. CI validates that every benchmark
 produced a finite positive measurement; it does not gate shared-runner timings.
-No deployment or external-service credentials are needed.
+The verification jobs need no deployment or external-service credentials. On the
+default branch, a separate job can commit a changed generated OpenAPI contract
+using the repository's `BOT_APP_ID` and `BOT_PRIVATE_KEY` GitHub App secrets.
+Desktop tag releases use the scoped workflow token. See the
+[desktop guide](../kram-desktop/README.md) for release requirements.
 
 The normal verify suite includes native PostgreSQL contract/session/restart tests,
 a real single-node Kafka broker in a separate JVM, HTTPS/mTLS/JWT remote execution
@@ -120,8 +214,9 @@ are closed by test cleanup. The TLS tests invoke scripts/provision-dev.py.
 
 ## Live Setu verification
 
-The independent .github/workflows/setu-live.yml runs on broker/codec/harness changes
-and manual dispatch. It checks Linux and Windows in IN_MEMORY and FILE modes. Setu
+The independent [Setu workflow](../.github/workflows/setu-live.yml) runs on
+broker/codec/harness changes and manual dispatch. It checks Linux and Windows in
+`IN_MEMORY` and `FILE` modes. Setu
 is checked out at a pinned source revision (overridable on manual dispatch), packaged
 using Java 26, and launched as a separate process. Kram remains on Java 25 and has
 no Maven dependency on Setu internals.
@@ -140,13 +235,13 @@ python scripts/verify-setu.py --setu-home ../Setu --setu-java-home "$env:SETU_JA
 python scripts/verify-setu.py --storage-mode FILE --setu-home ../Setu --setu-java-home "$env:SETU_JAVA_HOME" --kram-java-home "$env:JAVA_HOME"
 ```
 
-SETU_JAVA_HOME must point to JDK 26 and JAVA_HOME to JDK 25. The harness verifies
-those versions; --maven can name a Maven executable when it is not on PATH. It
+`SETU_JAVA_HOME` must point to JDK 26 and `JAVA_HOME` to JDK 25. The harness verifies
+those versions; `--maven` can name a Maven executable when it is not on `PATH`. It
 reads the packaged Setu checkout without changing it, binds a random loopback port,
 waits for broker readiness, runs the live adapter test and its coverage gate, and
 stops its processes on completion or failure. Data, broker/Maven logs, test XML,
 coverage XML/gate results, JDK versions, and broker JAR hash are retained under a
-fresh .runtime/setu-live/ directory. CI uploads logs/results and source revision,
+fresh `.runtime/setu-live/` directory. CI uploads logs/results and source revision,
 excluding broker data. A skipped or empty live test fails verification.
 
 The live test establishes membership with probe messages before publishing the
@@ -154,14 +249,13 @@ test message exactly once. It nacks the first delivery and requires the same
 envelope to be redelivered and acknowledged. Reaching a later barrier record
 verifies that the acknowledgement advanced the subscription.
 
-An already-running external broker can still be used by setting KRAM_TEST_SETU_HOST
-and optionally KRAM_TEST_SETU_PORT before mvn verify. Without those inputs, the
+An already-running external broker can be used by setting `KRAM_TEST_SETU_HOST`
+and optionally `KRAM_TEST_SETU_PORT` before `mvn verify`. Without those inputs, the
 normal suite explicitly skips the external test; the dedicated harness supplies them.
 
-A GitHub-hosted run starts after these files are pushed; local verification does
-not validate hosted runner behavior or repository branch-protection settings.
-Docker/Compose and Kubernetes manifests need their runtimes in the target
-environment; JVM integration tests do not prove a container deployment.
+Validate Docker/Compose and Kubernetes manifests in the target environment,
+including mounted credentials and remote workers. JVM integration tests exercise
+runtime behavior but do not start those deployment environments.
 
 ## JMH benchmarks
 
@@ -178,7 +272,7 @@ java -jar kram-benchmark/target/benchmarks.jar 'io.kram.benchmark.*' -p taskCoun
 # Full defaults: 16/128 tasks, 3 warmups + 5 measurements of 1 second, 2 JVM forks.
 java -jar kram-benchmark/target/benchmarks.jar 'io.kram.benchmark.*' -prof gc -foe true -rf json -rff kram-benchmark/target/results.json
 
-# Optional, requires Python 3.8+ and no third-party packages.
+# Summarize and validate the results; no third-party packages are needed.
 python scripts/summarize-benchmarks.py kram-benchmark/target/results.json
 ```
 
