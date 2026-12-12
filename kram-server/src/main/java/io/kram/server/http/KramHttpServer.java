@@ -8,6 +8,7 @@ import io.kram.engine.port.RepositoryException;
 import io.kram.engine.port.in.RuntimeOperations;
 import io.kram.engine.port.in.WorkflowOperations;
 import io.kram.security.*;
+import io.kram.server.configuration.Auth0Config;
 import io.kram.server.json.JsonCodec;
 import io.kram.server.metrics.PrometheusMetrics;
 import javax.net.ssl.SSLContext;
@@ -31,6 +32,7 @@ public final class KramHttpServer implements AutoCloseable {
     public record WorkerRequest(Set<String> kinds, Set<String> types, long lifetimeSeconds, long generation) { }
     public record TaskCommand(UUID token, Map<String, String> output, String outcome, String error, long leaseSeconds, long generation) { }
     public record ScheduleRequest(String definitionName, String cron, String zone, Instant at) { }
+    public record ScheduleUpdateRequest(Long expectedVersion, String cron, String zone, Instant at, Boolean enabled) { }
     public record VersionRequest(long version) { }
     public record DraftRequest(String name, JsonNode definition, JsonNode editor, Long expectedVersion) { }
     public record DraftView(UUID id, String name, JsonNode definition, JsonNode editor, long version, Actor actor, Instant updatedAt) { }
@@ -40,11 +42,17 @@ public final class KramHttpServer implements AutoCloseable {
     private final JwtAuthenticator authentication; private final WorkflowOperations workflows; private final RuntimeOperations runtime;
     private final PrometheusMetrics metrics; private final Clock clock; private final boolean mtls;
     private final JsonCodec json = new JsonCodec();
+    private final Auth0Config auth0;
 
     public KramHttpServer(InetSocketAddress address, Supplier<SSLContext> tls, boolean mtls, JwtAuthenticator authentication,
                           WorkflowOperations workflows, RuntimeOperations runtime, PrometheusMetrics metrics, Clock clock) throws IOException {
+        this(address, tls, mtls, authentication, workflows, runtime, metrics, clock, Auth0Config.disabled());
+    }
+    public KramHttpServer(InetSocketAddress address, Supplier<SSLContext> tls, boolean mtls, JwtAuthenticator authentication,
+                          WorkflowOperations workflows, RuntimeOperations runtime, PrometheusMetrics metrics, Clock clock, Auth0Config auth0) throws IOException {
         this.authentication = authentication; this.workflows = workflows; this.runtime = runtime;
         this.metrics = metrics; this.clock = clock; this.mtls = mtls;
+        this.auth0 = Objects.requireNonNull(auth0);
         if (tls == null) {
             if (!address.getAddress().isLoopbackAddress() || mtls) throw new IllegalArgumentException("Plain HTTP is restricted to loopback development");
             server = HttpServer.create(address, 128);
@@ -72,7 +80,13 @@ public final class KramHttpServer implements AutoCloseable {
             exchange.getResponseHeaders().set("Connection", "close");
             if (!acquired) { send(exchange, 429, Map.of("error", "Server is busy")); return; }
             if (SwaggerDocumentation.serve(exchange)) return;
-            if (ConsoleAssets.serve(exchange)) return;
+            if (exchange.getRequestURI().getRawPath().equals("/console/auth/config")) {
+                if (!exchange.getRequestMethod().equals("GET")) {
+                    exchange.getResponseHeaders().set("Allow", "GET"); send(exchange, 405, Map.of("error", "Method not allowed"));
+                } else send(exchange, 200, auth0);
+                return;
+            }
+            if (ConsoleAssets.serve(exchange, auth0)) return;
             var path = Arrays.stream(exchange.getRequestURI().getRawPath().split("/")).filter(s -> !s.isEmpty())
                     .map(s -> URLDecoder.decode(s.replace("+", "%2B"), StandardCharsets.UTF_8)).toList();
             String method = exchange.getRequestMethod();
@@ -90,6 +104,10 @@ public final class KramHttpServer implements AutoCloseable {
                 principal.require("workflow:read"); var parameters = query(exchange.getRequestURI().getRawQuery());
                 var after = parameters.containsKey("after") ? UUID.fromString(parameters.get("after")) : null;
                 int limit = Integer.parseInt(parameters.getOrDefault("limit", "100"));
+                if (parameters.getOrDefault("includeTerminal", "false").equals("true")) {
+                    var status = parameters.containsKey("status") ? WorkflowStatus.valueOf(parameters.get("status")) : null;
+                    send(exchange, 200, runtime.workflows(after, limit, parameters.get("definition"), status).stream().map(WorkflowSummary::from).toList()); return;
+                }
                 send(exchange, 200, runtime.activeWorkflows(after, limit).stream().map(w -> Map.of("id", w.id(), "status", w.status())).toList()); return;
             }
             if (method.equals("GET") && path.equals(List.of("definitions"))) {
@@ -196,11 +214,20 @@ public final class KramHttpServer implements AutoCloseable {
                 principal.require("worker:register"); var command = body(exchange, WorkerRequest.class);
                 send(exchange, 200, runtime.heartbeatWorker(principal.actor().id(), command.generation(), seconds(command.lifetimeSeconds()))); return;
             }
+            if (method.equals("GET") && path.equals(List.of("schedules"))) {
+                principal.require("workflow:read"); var parameters = query(exchange.getRequestURI().getRawQuery());
+                UUID after = parameters.containsKey("after") ? UUID.fromString(parameters.get("after")) : null;
+                send(exchange, 200, runtime.schedules(after, Integer.parseInt(parameters.getOrDefault("limit", "100")))); return;
+            }
             if (method.equals("POST") && path.equals(List.of("schedules"))) {
                 principal.require("schedule:write"); var command = body(exchange, ScheduleRequest.class);
                 send(exchange, 201, runtime.schedule(command.definitionName(), command.cron(), command.zone(), command.at(), principal.actor())); return;
             }
             if (path.size() == 2 && path.getFirst().equals("schedules")) {
+                if (method.equals("PUT")) {
+                    principal.require("schedule:write"); var command = body(exchange, ScheduleUpdateRequest.class);
+                    send(exchange, 200, runtime.updateSchedule(UUID.fromString(path.get(1)), Objects.requireNonNull(command.expectedVersion()), command.cron(), command.zone(), command.at(), Objects.requireNonNull(command.enabled()), principal.actor())); return;
+                }
                 if (method.equals("GET")) { principal.require("workflow:read"); send(exchange, 200, runtime.getSchedule(UUID.fromString(path.get(1)))); return; }
                 if (method.equals("DELETE")) {
                     principal.require("schedule:write"); var command = body(exchange, VersionRequest.class);

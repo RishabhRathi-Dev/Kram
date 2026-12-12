@@ -10,6 +10,8 @@ import java.util.UUID;
 /** Runtime persistence capabilities, implemented by database and development adapters. */
 public interface RuntimeRepository extends WorkflowRepository {
     List<Workflow> scanActive(UUID after, int limit);
+    List<Workflow> scanWorkflows(UUID after, int limit, String definitionName, WorkflowStatus status);
+    List<WorkflowSchedule> schedules(UUID after, int limit);
     List<OutboxDelivery> leaseOutbox(int limit, Duration duration, Instant now);
     OutboxStats outboxStats();
     boolean acknowledgeOutbox(UUID id, UUID token, Instant now);

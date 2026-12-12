@@ -1,6 +1,7 @@
 package io.kram.server.http;
 
 import com.sun.net.httpserver.HttpExchange;
+import io.kram.server.configuration.Auth0Config;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -21,6 +22,9 @@ final class ConsoleAssets {
     private ConsoleAssets() { }
 
     static boolean serve(HttpExchange exchange) throws IOException {
+        return serve(exchange, Auth0Config.disabled());
+    }
+    static boolean serve(HttpExchange exchange, Auth0Config auth0) throws IOException {
         String path = exchange.getRequestURI().getRawPath();
         if (!path.equals("/console") && !path.startsWith("/console/")) return false;
         if (!exchange.getRequestMethod().equals("GET") && !exchange.getRequestMethod().equals("HEAD")) {
@@ -49,7 +53,7 @@ final class ConsoleAssets {
             byte[] bytes = input.readAllBytes();
             exchange.getResponseHeaders().set("Content-Type", contentType);
             exchange.getResponseHeaders().set("Content-Security-Policy", contentSecurityPolicy(
-                    extension.equals("html") ? new String(bytes, StandardCharsets.UTF_8) : ""));
+                    extension.equals("html") ? new String(bytes, StandardCharsets.UTF_8) : "", auth0));
             exchange.getResponseHeaders().set("Referrer-Policy", "no-referrer");
             if (exchange.getRequestMethod().equals("HEAD")) {
                 exchange.getResponseHeaders().set("Content-Length", Integer.toString(bytes.length));
@@ -64,6 +68,9 @@ final class ConsoleAssets {
 
     // Trunk emits an inline module loader. Authorize only those exact trusted build bytes.
     static String contentSecurityPolicy(String html) {
+        return contentSecurityPolicy(html, Auth0Config.disabled());
+    }
+    static String contentSecurityPolicy(String html, Auth0Config auth0) {
         var scripts = new StringBuilder("script-src 'self' 'wasm-unsafe-eval'");
         var matcher = SCRIPTS.matcher(html);
         while (matcher.find()) {
@@ -76,7 +83,7 @@ final class ConsoleAssets {
             }
         }
         return "default-src 'none'; " + scripts + "; style-src 'self' 'unsafe-inline'; "
-                + "img-src 'self' data:; font-src 'self'; connect-src 'self'; "
+                + "img-src 'self' data:; font-src 'self'; connect-src 'self'" + (auth0.enabled() ? " " + auth0.origin() : "") + "; "
                 + "frame-ancestors 'none'; base-uri 'self'; form-action 'none'; object-src 'none'";
     }
 }

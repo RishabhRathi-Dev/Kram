@@ -117,8 +117,9 @@ class SwaggerDocumentationTest {
                 Map.entry("/workers", Set.of("get")),
                 Map.entry("/workers/register", Set.of("post")),
                 Map.entry("/workers/heartbeat", Set.of("post")),
-                Map.entry("/schedules", Set.of("post")),
-                Map.entry("/schedules/{id}", Set.of("get", "delete")),
+                Map.entry("/schedules", Set.of("get", "post")),
+                Map.entry("/schedules/{id}", Set.of("get", "put", "delete")),
+                Map.entry("/console/auth/config", Set.of("get")),
                 Map.entry("/metrics", Set.of("get")),
                 Map.entry("/health/live", Set.of("get")),
                 Map.entry("/health/ready", Set.of("get")));
@@ -138,7 +139,7 @@ class SwaggerDocumentationTest {
                 assertTrue(operation.path("responses").isObject(), operationId);
                 var security = operation.has("security") ? operation.path("security") : document.path("security");
                 assertTrue(security.isArray(), operationId);
-                if (route.getKey().startsWith("/health/")) {
+                if (route.getKey().startsWith("/health/") || route.getKey().equals("/console/auth/config")) {
                     assertEquals(0, security.size(), operationId);
                 } else {
                     assertEquals(1, security.size(), operationId);

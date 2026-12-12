@@ -328,6 +328,16 @@ public final class PostgresWorkflowRepository implements RuntimeRepository {
         return tx(c -> query(c, Workflow.class, "SELECT data::text FROM kram_workflows WHERE status IN ('CREATED','RUNNING','COMPENSATING') AND (?::uuid IS NULL OR id>?::uuid) ORDER BY id LIMIT ?", after, after, limit));
     }
 
+    @Override public List<Workflow> scanWorkflows(UUID after, int limit, String name, WorkflowStatus status) {
+        if (limit < 1 || limit > 1000) throw new IllegalArgumentException("Limit must be 1..1000");
+        return tx(c -> query(c, Workflow.class, "SELECT data::text FROM kram_workflows WHERE (?::uuid IS NULL OR id>?::uuid) AND (?::text IS NULL OR name=?) AND (?::text IS NULL OR status=?) ORDER BY id LIMIT ?",
+                after, after, name, name, status == null ? null : status.name(), status == null ? null : status.name(), limit));
+    }
+    @Override public List<WorkflowSchedule> schedules(UUID after, int limit) {
+        if (limit < 1 || limit > 1000) throw new IllegalArgumentException("Limit must be 1..1000");
+        return tx(c -> query(c, WorkflowSchedule.class, "SELECT data::text FROM kram_schedules WHERE (?::uuid IS NULL OR id>?::uuid) ORDER BY id LIMIT ?", after, after, limit));
+    }
+
     @Override public List<OutboxDelivery> leaseOutbox(int limit, Duration duration, Instant now) {
         if (limit < 1 || limit > 1000 || duration.isNegative() || duration.isZero()) throw new IllegalArgumentException("Invalid outbox lease");
         return tx(c -> {

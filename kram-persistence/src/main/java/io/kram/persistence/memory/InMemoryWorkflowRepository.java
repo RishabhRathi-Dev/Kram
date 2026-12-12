@@ -232,6 +232,17 @@ public final class InMemoryWorkflowRepository implements RuntimeRepository {
                 .sorted(java.util.Comparator.comparing(w -> w.id().toString())).limit(limit).toList();
     }
 
+    @Override public synchronized List<Workflow> scanWorkflows(UUID after, int limit, String name, WorkflowStatus status) {
+        if (limit < 1 || limit > 1000) throw new IllegalArgumentException("Limit must be 1..1000");
+        return workflows.values().stream().filter(w -> (name == null || name.equals(w.definition().name())) && (status == null || status == w.status())
+                && (after == null || w.id().toString().compareTo(after.toString()) > 0)).sorted(java.util.Comparator.comparing(w -> w.id().toString())).limit(limit).toList();
+    }
+    @Override public synchronized List<WorkflowSchedule> schedules(UUID after, int limit) {
+        if (limit < 1 || limit > 1000) throw new IllegalArgumentException("Limit must be 1..1000");
+        return schedules.values().stream().filter(s -> after == null || s.id().toString().compareTo(after.toString()) > 0)
+                .sorted(java.util.Comparator.comparing(s -> s.id().toString())).limit(limit).toList();
+    }
+
     @Override public synchronized List<OutboxDelivery> leaseOutbox(int limit, Duration duration, Instant now) {
         var leased = new ArrayList<OutboxDelivery>();
         for (var entry : outbox.entrySet()) {

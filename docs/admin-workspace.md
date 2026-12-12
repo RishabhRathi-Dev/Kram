@@ -23,6 +23,12 @@ separate actions. Operator credentials never belong in drafts or exported bundle
    draft, validated/published revision 1, started a run, then published revision 2
    with `KEEP_EXISTING`. The existing run retained revision 1. Rust checks cover
    graph edits, lossless JSON, draft metadata, and review invalidation.
+4. **Administration runtime APIs and Auth0 verification.** Terminal-inclusive
+   run queries, schedule listing/versioned updates, public Auth0 client settings,
+   issuer-scoped JWKS rotation, and the offline server composition root. The full
+   Java suite with concurrent-worker stress passed, all module coverage gates
+   passed, and 40 Python tooling/example checks passed. Offline integration
+   exercised authenticated execution and persistence across server restart.
 
 ## Remaining milestones in progress
 

@@ -1557,6 +1557,79 @@
         "actor",
         "updatedAt"
       ]
+    },
+    "Auth0Config": {
+      "type": "object",
+      "required": [
+        "enabled",
+        "issuer",
+        "clientId",
+        "desktopClientId",
+        "audience",
+        "scopes",
+        "authorizationEndpoint",
+        "tokenEndpoint",
+        "logoutEndpoint"
+      ],
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "issuer": {
+          "type": "string"
+        },
+        "clientId": {
+          "type": "string"
+        },
+        "desktopClientId": {
+          "type": "string"
+        },
+        "audience": {
+          "type": "string"
+        },
+        "scopes": {
+          "type": "string"
+        },
+        "authorizationEndpoint": {
+          "type": "string"
+        },
+        "tokenEndpoint": {
+          "type": "string"
+        },
+        "logoutEndpoint": {
+          "type": "string"
+        }
+      }
+    },
+    "ScheduleUpdateRequest": {
+      "type": "object",
+      "required": [
+        "expectedVersion",
+        "zone",
+        "enabled"
+      ],
+      "properties": {
+        "expectedVersion": {
+          "type": "integer",
+          "format": "int64",
+          "minimum": 0
+        },
+        "cron": {
+          "type": "string",
+          "nullable": true
+        },
+        "zone": {
+          "type": "string"
+        },
+        "at": {
+          "type": "string",
+          "format": "date-time",
+          "nullable": true
+        },
+        "enabled": {
+          "type": "boolean"
+        }
+      }
     }
   }
 }

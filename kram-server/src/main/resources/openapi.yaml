@@ -271,15 +271,36 @@ paths:
           type: string
           format: uuid
       - $ref: '#/components/parameters/PageLimit'
+      - name: includeTerminal
+        in: query
+        schema:
+          type: boolean
+          default: false
+        description: Return full workflow summaries including terminal runs. Default preserves active-only
+          id/status response.
+      - name: definition
+        in: query
+        schema:
+          type: string
+        description: Exact definition name filter when includeTerminal=true.
+      - name: status
+        in: query
+        schema:
+          $ref: '#/components/schemas/WorkflowStatus'
+        description: Status filter when includeTerminal=true.
       responses:
         '200':
           description: Successful response.
           content:
             application/json:
               schema:
-                type: array
-                items:
-                  $ref: '#/components/schemas/ActiveWorkflow'
+                oneOf:
+                - type: array
+                  items:
+                    $ref: '#/components/schemas/ActiveWorkflow'
+                - type: array
+                  items:
+                    $ref: '#/components/schemas/WorkflowSummary'
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -1488,6 +1509,34 @@ paths:
           $ref: '#/components/responses/InternalError'
         '503':
           $ref: '#/components/responses/Unavailable'
+    get:
+      tags:
+      - Schedules
+      summary: List schedules including disabled ones
+      operationId: listSchedules
+      x-required-scope: workflow:read
+      parameters:
+      - name: after
+        in: query
+        schema:
+          type: string
+          format: uuid
+      - name: limit
+        in: query
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 1000
+          default: 100
+      responses:
+        '200':
+          description: UUID-ordered page. after is exclusive.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/WorkflowSchedule'
   /schedules/{id}:
     get:
       tags:
@@ -1567,6 +1616,38 @@ paths:
           $ref: '#/components/responses/InternalError'
         '503':
           $ref: '#/components/responses/Unavailable'
+    put:
+      tags:
+      - Schedules
+      summary: Update or enable a schedule at its reviewed version
+      operationId: updateSchedule
+      x-required-scope: schedule:write
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ScheduleUpdateRequest'
+      responses:
+        '200':
+          description: Updated schedule, version incremented. No run is started by this operation.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkflowSchedule'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
   /metrics:
     get:
       tags:
@@ -1876,6 +1957,20 @@ paths:
           type: integer
           format: int64
           minimum: 0
+  /console/auth/config:
+    get:
+      tags:
+      - Authentication
+      summary: Read public Auth0 public-client configuration
+      operationId: auth0Configuration
+      security: []
+      responses:
+        '200':
+          description: Public configuration; disabled when Auth0 is not configured. Contains no secrets.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Auth0Config'
 components:
   securitySchemes:
     bearerAuth:
@@ -3078,3 +3173,56 @@ components:
       - version
       - actor
       - updatedAt
+    Auth0Config:
+      type: object
+      required:
+      - enabled
+      - issuer
+      - clientId
+      - desktopClientId
+      - audience
+      - scopes
+      - authorizationEndpoint
+      - tokenEndpoint
+      - logoutEndpoint
+      properties:
+        enabled:
+          type: boolean
+        issuer:
+          type: string
+        clientId:
+          type: string
+        desktopClientId:
+          type: string
+        audience:
+          type: string
+        scopes:
+          type: string
+        authorizationEndpoint:
+          type: string
+        tokenEndpoint:
+          type: string
+        logoutEndpoint:
+          type: string
+    ScheduleUpdateRequest:
+      type: object
+      required:
+      - expectedVersion
+      - zone
+      - enabled
+      properties:
+        expectedVersion:
+          type: integer
+          format: int64
+          minimum: 0
+        cron:
+          type: string
+          nullable: true
+        zone:
+          type: string
+        at:
+          type: string
+          format: date-time
+          nullable: true
+        enabled:
+          type: boolean

@@ -12,6 +12,43 @@ import java.util.concurrent.atomic.AtomicReference;
 import static org.junit.jupiter.api.Assertions.*;
 
 class JwtAuthenticatorTest {
+    @Test void auth0ProfileExplicitlyAllowsMissingJtiWithStableRevocationIdentity() throws Exception {
+        var key = new RSAKeyGenerator(2048).keyID("auth0").generate();
+        var now = Instant.now(); var clock = Clock.fixed(now, ZoneOffset.UTC);
+        var revoked = new HashSet<String>();
+        var claims = new JWTClaimsSet.Builder().issuer("https://tenant.auth0.com/").audience(List.of("kram-api", "https://tenant.auth0.com/userinfo"))
+                .subject("auth0|alice").issueTime(Date.from(now)).expirationTime(Date.from(now.plusSeconds(60)))
+                .claim("scope", "workflow:read definition:write").build();
+        var signed = new SignedJWT(new JWSHeader.Builder(JWSAlgorithm.RS256).keyID("auth0").build(), claims);
+        signed.sign(new RSASSASigner(key)); String bearer = "Bearer " + signed.serialize();
+        var strict = new JwtAuthenticator(() -> new JWKSet(key.toPublicJWK()), Set::of, "https://tenant.auth0.com/", "kram-api", clock);
+        assertThrows(AuthenticationException.class, () -> strict.authenticate(bearer));
+        var auth0 = new JwtAuthenticator(kid -> key.toPublicJWK(), () -> Set.copyOf(revoked), "https://tenant.auth0.com/", "kram-api", clock, JwtAuthenticator.TokenProfile.AUTH0);
+        var identity = auth0.authenticate(bearer);
+        assertEquals("auth0|alice", identity.actor().id());
+        assertEquals("human", identity.actor().kind());
+        assertTrue(identity.tokenId().matches("sha256:[0-9a-f]{64}"));
+        assertEquals(identity.tokenId(), auth0.authenticate(bearer).tokenId());
+        identity.require("definition:write");
+        assertThrows(AccessDeniedException.class, () -> identity.require("ops:read"));
+        revoked.add(identity.tokenId());
+        assertThrows(AuthenticationException.class, () -> auth0.authenticate(bearer));
+    }
+
+    @Test void auth0MachineTokensAreNotMistakenForHumanActorsAndJtiStillRevokes() throws Exception {
+        var key = new RSAKeyGenerator(2048).keyID("auth0").generate();
+        var now = Instant.now(); var revoked = new HashSet<String>();
+        var auth0 = new JwtAuthenticator(kid -> key.toPublicJWK(), () -> Set.copyOf(revoked), "issuer", "api", Clock.fixed(now, ZoneOffset.UTC), JwtAuthenticator.TokenProfile.AUTH0);
+        var claims = new JWTClaimsSet.Builder().issuer("issuer").audience("api").subject("client@clients").jwtID("native-id")
+                .issueTime(Date.from(now)).expirationTime(Date.from(now.plusSeconds(60))).claim("gty", "client-credentials").build();
+        var token = new SignedJWT(new JWSHeader.Builder(JWSAlgorithm.RS256).keyID("auth0").build(), claims);
+        token.sign(new RSASSASigner(key));
+        assertEquals("service", auth0.authenticate("Bearer " + token.serialize()).actor().kind());
+        assertEquals("native-id", auth0.authenticate("Bearer " + token.serialize()).tokenId());
+        revoked.add("native-id");
+        assertThrows(AuthenticationException.class, () -> auth0.authenticate("Bearer " + token.serialize()));
+    }
+
     @Test void validatesSignatureClaimsScopesRotationAndRevocation() throws Exception {
         var key = new RSAKeyGenerator(2048).keyID("first").generate();
         var keys = new AtomicReference<>(new JWKSet(key.toPublicJWK())); var revoked = new HashSet<String>();

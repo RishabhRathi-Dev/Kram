@@ -39,8 +39,8 @@ class HttpPortsTest {
             if (failure.get() != null) throw failure.get();
             return switch (method.getName()) {
                 case "healthy" -> healthy.get();
-                case "activeWorkflows", "workers" -> List.of();
-                case "getSchedule" -> schedule;
+                case "activeWorkflows", "workflows", "schedules", "workers" -> List.of();
+                case "getSchedule", "updateSchedule" -> schedule;
                 case "claim" -> Optional.empty();
                 case "start", "heartbeat", "complete", "fail" -> null;
                 default -> throw new IllegalStateException("Unexpected runtime call: " + method);
@@ -66,6 +66,17 @@ class HttpPortsTest {
             assertEquals(200, request(client, base, "GET", "/workflows?limit=7&after=" + workflowId, bearer, null).statusCode());
             assertEquals("activeWorkflows", call.get());
             assertEquals(List.of(workflowId, 7), arguments.get());
+            assertEquals(200, request(client, base, "GET", "/workflows?includeTerminal=true&definition=order%20review&status=COMPLETED&limit=9", bearer, null).statusCode());
+            assertEquals("workflows", call.get());
+            assertEquals(Arrays.asList(null, 9, "order review", WorkflowStatus.COMPLETED), arguments.get());
+            assertEquals(400, request(client, base, "GET", "/workflows?includeTerminal=true&status=UNKNOWN", bearer, null).statusCode());
+            assertEquals(200, request(client, base, "GET", "/schedules?after=" + workflowId + "&limit=8", bearer, null).statusCode());
+            assertEquals("schedules", call.get());
+            assertEquals(List.of(workflowId, 8), arguments.get());
+            assertEquals(200, request(client, base, "PUT", "/schedules/" + schedule.id(), bearer,
+                    Map.of("expectedVersion", 3, "cron", "0 * * * *", "zone", "UTC", "enabled", true)).statusCode());
+            assertEquals("updateSchedule", call.get());
+            assertEquals(Arrays.asList(schedule.id(), 3L, "0 * * * *", "UTC", null, true, actor), arguments.get());
             assertEquals(200, request(client, base, "GET", "/workers", bearer, null).statusCode());
             assertEquals("workers", call.get());
             var response = request(client, base, "GET", "/schedules/" + schedule.id(), bearer, null);

@@ -35,6 +35,37 @@ import static org.junit.jupiter.api.Assertions.*;
 public abstract class WorkflowRepositoryContract extends AuthoringRepositoryContract {
     protected abstract WorkflowRepository repository();
 
+    @Test void administrationListsTerminalRunsAndUpdatesSchedulesWithVersionChecks() {
+        var repository = (RuntimeRepository) repository();
+        var now = Instant.parse("2026-12-12T10:00:00Z");
+        var clock = Clock.fixed(now, ZoneOffset.UTC);
+        var service = new WorkflowService(repository, clock);
+        var runtime = new io.kram.engine.application.RuntimeService(repository, service, (cron, zone, after) -> after.plusSeconds(60), clock);
+        var first = service.submit(workflow().definition());
+        var second = service.submit(first.definition());
+        service.cancel(first.id(), Actor.SYSTEM);
+        assertEquals(1, runtime.activeWorkflows(null, 100).size());
+        assertEquals(2, runtime.workflows(null, 100, first.definition().name(), null).size());
+        assertEquals(first.id(), runtime.workflows(null, 100, null, WorkflowStatus.CANCELLED).getFirst().id());
+        assertTrue(runtime.workflows(null, 100, "not-the-family", null).isEmpty());
+        var page = runtime.workflows(null, 1, null, null);
+        assertEquals(1, runtime.workflows(page.getFirst().id(), 1, null, null).size());
+        var scheduled = runtime.schedule(first.definition().name(), null, "UTC", now.plusSeconds(10), Actor.SYSTEM);
+        runtime.schedule(first.definition().name(), "* * * * *", "UTC", null, Actor.SYSTEM);
+        var schedules = runtime.schedules(null, 1);
+        assertEquals(1, runtime.schedules(schedules.getFirst().id(), 1).size());
+        var author = new Actor("human", "schedule-editor");
+        var updated = runtime.updateSchedule(scheduled.id(), 0, null, "Asia/Kolkata", now.plusSeconds(30), false, author);
+        assertEquals(1, updated.version()); assertEquals(author, updated.actor()); assertFalse(updated.enabled());
+        assertEquals(updated, runtime.getSchedule(scheduled.id()));
+        assertThrows(ConcurrentModificationException.class, () -> runtime.updateSchedule(scheduled.id(), 0, null, "UTC", now.plusSeconds(50), true, author));
+        assertEquals(updated, runtime.getSchedule(scheduled.id()));
+        assertThrows(IllegalArgumentException.class, () -> runtime.workflows(null, 0, null, null));
+        assertThrows(IllegalArgumentException.class, () -> runtime.schedules(null, 1001));
+        assertThrows(IllegalArgumentException.class, () -> runtime.updateSchedule(scheduled.id(), 1, null, "UTC", null, true, author));
+        assertEquals(2, runtime.workflows(null, 100, null, null).size(), "Schedule edits must not execute workflows");
+    }
+
     @Test
     void registrationPublishesAttributableHistoryWithoutStartingOrDispatchingWork() {
         var repository = repository();

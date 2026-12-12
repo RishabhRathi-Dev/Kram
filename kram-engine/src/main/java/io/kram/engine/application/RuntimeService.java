@@ -117,6 +117,14 @@ public final class RuntimeService implements RuntimeOperations {
         return repository.scanActive(after, limit);
     }
     @Override public List<WorkerRegistration> workers() { return repository.workers(clock.instant()); }
+    @Override public List<Workflow> workflows(UUID after, int limit, String name, WorkflowStatus status) {
+        if (limit < 1 || limit > 1000) throw new IllegalArgumentException("Limit must be 1..1000");
+        return repository.scanWorkflows(after, limit, name, status);
+    }
+    @Override public List<WorkflowSchedule> schedules(UUID after, int limit) {
+        if (limit < 1 || limit > 1000) throw new IllegalArgumentException("Limit must be 1..1000");
+        return repository.schedules(after, limit);
+    }
     @Override public WorkflowSchedule getSchedule(UUID id) {
         return repository.schedule(id).orElseThrow(() -> new NoSuchElementException("Unknown schedule"));
     }
@@ -136,6 +144,17 @@ public final class RuntimeService implements RuntimeOperations {
         if (old.version() != version) throw new ConcurrentModificationException("Schedule changed");
         var next = new WorkflowSchedule(id, old.definitionName(), old.cron(), old.zone(), old.nextAt(), false, old.actor(), version + 1);
         if (!repository.saveSchedule(next, version)) throw new ConcurrentModificationException("Schedule changed");
+        return next;
+    }
+
+    @Override public WorkflowSchedule updateSchedule(UUID id, long expectedVersion, String cron, String zone, Instant at, boolean enabled, Actor actor) {
+        var old = getSchedule(id);
+        if (old.version() != expectedVersion) throw new ConcurrentModificationException("Schedule changed");
+        var zoneId = ZoneId.of(zone);
+        if (cron != null) calculator.next(cron, zoneId, clock.instant());
+        var nextAt = at != null ? at : cron != null ? calculator.next(cron, zoneId, clock.instant()) : null;
+        var next = new WorkflowSchedule(id, old.definitionName(), cron, zone, nextAt, enabled, actor, Math.addExact(expectedVersion, 1));
+        if (!repository.saveSchedule(next, expectedVersion)) throw new ConcurrentModificationException("Schedule changed");
         return next;
     }
 
