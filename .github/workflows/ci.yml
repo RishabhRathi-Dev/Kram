@@ -92,6 +92,7 @@ jobs:
           path: ~/.cargo/bin/trunk*
           key: trunk-${{ runner.os }}-0.21.14-rust-1.88.0
       - name: Check browser model and formatting
+        shell: bash
         working-directory: kram-console
         run: |
           cargo fmt --check
@@ -100,12 +101,13 @@ jobs:
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libdbus-1-dev pkg-config
       - name: Check native administration core
+        shell: bash
         working-directory: kram-desktop
         run: |
           cargo fmt --check
           cargo test --locked --no-default-features
       - name: Unit, architecture, repository, and runtime integration tests
-        run: mvn -B -ntp -Pcoverage,console clean verify
+        run: mvn -B -ntp '-Pcoverage,console' clean verify
       - name: Enforce combined module coverage floors
         run: python scripts/check-coverage.py
       - name: Verification tooling tests
