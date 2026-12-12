@@ -66,6 +66,12 @@ The script compiles the required modules and executes a four-task dependency
 graph using the in-memory repository. It prints task execution and a completed
 workflow summary. This demo has no HTTP server and does not retain state after exit.
 
+### Demo follow-up
+
+- [ ] Record and add a short end-to-end demo to the repository showing how to
+  publish a workflow, start a run, and inspect the completed run in the browser
+  console. Link the recording from this README.
+
 ### Start the durable runtime
 
 Build the Java distribution, provision development credentials, and start the
