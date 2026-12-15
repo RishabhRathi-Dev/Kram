@@ -10,6 +10,11 @@ The same UI is used by the [native administration app](../kram-desktop/README.md
 which adds server profiles, OS credential storage, local Java/PostgreSQL execution,
 encrypted backup/restore, and reviewed promotion between environments.
 
+![Workflow canvas with the diamond example and task properties](../docs/media/workflow-designer.png)
+
+See the [visual tour and recorded walkthrough](../docs/visual-tour.md) for
+publication, a completed run, and the routed human-review example.
+
 ## Contents
 
 - [Build and verify](#build-and-verify)
@@ -193,6 +198,8 @@ state atomically; refresh/review again after a concurrent-change rejection.
 See [workflow evolution semantics](../docs/workflow-evolution.md).
 
 ## Runs, audit, and human tasks
+
+![Completed diamond run with all four tasks in SUCCESS state](../docs/media/completed-run.png)
 
 Expand **Runs & human tasks**. Filter by definition/status and select **Refresh runs**;
 **Load more runs** pages through terminal and active instances. **Open run**, **Open

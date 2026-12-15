@@ -123,6 +123,18 @@ For a dependency DAG, a node becomes eligible only when every dependency succeed
 Cycles are rejected during definition validation. The
 [diamond example](../examples/diamond.json) demonstrates parallel dependencies.
 
+```mermaid
+flowchart LR
+    validate["validate"] --> a["a"]
+    validate --> b["b"]
+    a --> finish["finish"]
+    b --> finish
+```
+
+After `validate` succeeds, `a` and `b` can run in parallel. `finish` becomes
+eligible only after both succeed. All four tasks use the machine `echo` handler;
+the example permits two concurrent tasks.
+
 For outcome routing and loops, provide a `WorkflowGraph`. Its tasks have empty
 dependency sets. Edges have `from`, `outcome`, and `to` fields. Multiple destinations
 for one `(from, outcome)` create a parallel fork and require a declared join in
@@ -150,6 +162,21 @@ loops create fresh fork visit IDs. Branches must reach their declared join befor
 exiting to the sink or revisiting that fork. Concurrent visits to a shared node
 without an explicit join are rejected. See the
 [parallel loop example](../examples/parallel-loop.json).
+
+```mermaid
+flowchart LR
+    fork["fork · entry"] -->|default| a["a"]
+    fork -->|default| b["b"]
+    a -->|default| review{"review · human join"}
+    b -->|default| review
+    review -->|again| fork
+    review -->|approve| finish["finish · sink"]
+```
+
+In that example, `review` waits for both branches of the current fork visit.
+The human's `again` outcome starts another pass; `approve` routes to `finish`.
+Each pass gets its own fork visit, so an earlier arrival cannot satisfy a later
+join. The example sets `maxVisits` to 10,000.
 
 `maxVisits` bounds routed execution. The Java convenience constructors use 10,000;
 JSON definitions must supply a positive `maxVisits` and a `forkJoins` object,

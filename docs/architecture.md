@@ -23,27 +23,35 @@ migration rules.
 
 ## Component boundaries
 
-```text
-HumanTaskApi / WorkflowApi / HTTPS / LocalWorker / HttpTaskClient
-                                 |
-          WorkflowOperations / TaskOperations / RuntimeOperations
-                     RuntimeQueries / AuthenticatedTaskOperations
-                                 |
-                  WorkflowService / RuntimeService
-                                 |
-              Workflow / GraphRuntime / migration / capacity policy
-                                 |
-           WorkflowRepository / RuntimeRepository / WorkflowObserver
-                                 ^
-                                 |
-             PostgreSQL / memory / Prometheus adapters
+```mermaid
+flowchart TB
+    console["Browser console / desktop app"] --> http["HTTP API"]
+    remote["Remote workers / HttpTaskClient"] --> http
+    local["WorkflowApi / HumanTaskApi / LocalWorker"] --> inputs
+    http --> inputs
+    host["RuntimeHost: recovery timer"] --> inputs
 
-RuntimeHost drives recovery on a timer.
-CronScheduleCalculator adapts cron-utils to ScheduleCalculator.
-OutboxDispatcher adapts durable DispatchEvent to MessagePublisher.
-SetuBroker and KafkaBroker implement broker-neutral transport contracts.
-KramServerMain, KramWorkerMain, and KramOfflineMain manage concrete components.
+    subgraph engine["kram-engine · JDK only"]
+        inputs["Input ports<br/>WorkflowOperations / TaskOperations<br/>RuntimeOperations / RuntimeQueries / AuthenticatedTaskOperations"]
+        services["WorkflowService / RuntimeService"]
+        domain["Workflow / GraphRuntime<br/>Migration and capacity policy"]
+        outputs["Output ports<br/>WorkflowRepository / RuntimeRepository<br/>WorkflowObserver / ScheduleCalculator"]
+        inputs -. implemented by .-> services
+        services --> domain
+        services --> outputs
+    end
+
+    outputs -. implemented by .-> storage["PostgreSQL / in-memory repository"]
+    outputs -. implemented by .-> metrics["PrometheusMetrics"]
+    outputs -. implemented by .-> cron["CronScheduleCalculator"]
 ```
+
+Solid arrows show calls or policy use; dotted arrows identify implementations of
+engine-owned ports. The database adapter commits workflow state, audit history,
+and outbox intent together. `OutboxDispatcher` publishes durable wakeups through
+`MessagePublisher`, implemented by Setu and Kafka adapters. Workers still claim
+tasks through the engine API; notifications do not grant task ownership.
+`KramServerMain`, `KramWorkerMain`, and `KramOfflineMain` wire concrete components.
 
 The engine never imports JDBC, JSON, Kafka, Setu, HTTP, TLS, JWT, or framework
 classes. Filesystem, network, SQL, and executor dependencies are also forbidden in

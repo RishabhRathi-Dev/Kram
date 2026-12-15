@@ -1,0 +1,16 @@
+{
+  "workflow": "diamond-visual-tour",
+  "revision": 1,
+  "status": "COMPLETED",
+  "tasks": {
+    "validate": "SUCCESS",
+    "a": "SUCCESS",
+    "b": "SUCCESS",
+    "finish": "SUCCESS"
+  },
+  "viewport": {
+    "width": 1440,
+    "height": 1200
+  },
+  "browser": "158.0.8127.109"
+}

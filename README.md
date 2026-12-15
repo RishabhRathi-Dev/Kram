@@ -9,10 +9,20 @@ The engine runs on Java 25. Applications and workers can use any language that
 supports HTTPS and JSON. A Rust browser console and desktop application provide
 workflow authoring, release review, and runtime administration.
 
+## See Kram in action
+
+![Kram console showing a four-task diamond workflow and the selected task's properties](docs/media/workflow-designer.png)
+
+Design a workflow on the canvas, publish a revision, then start and inspect a run.
+The [visual tour](docs/visual-tour.md) includes a
+[recorded console walkthrough](docs/visual-tour.md#publish-run-and-inspect),
+a completed run, and a human-review loop.
+
 ## Documentation
 
 | Guide | Contents |
 | --- | --- |
+| [Visual tour](docs/visual-tour.md) | Console screenshots and a recorded publish → run → inspect walkthrough |
 | [Runtime and API](docs/runtime.md) | Deployment, environment variables, HTTP endpoints, workers, scheduling, security, and operations |
 | [Workflow execution and evolution](docs/workflow-evolution.md) | Dependency graphs, routed loops, actors, audit history, immutable revisions, and migration plans |
 | [Browser console](kram-console/README.md) | Console setup, shared drafts, workflow publication, human tasks, and monitoring |
@@ -66,11 +76,12 @@ The script compiles the required modules and executes a four-task dependency
 graph using the in-memory repository. It prints task execution and a completed
 workflow summary. This demo has no HTTP server and does not retain state after exit.
 
-### Demo follow-up
+### Watch the console walkthrough
 
-- [ ] Record and add a short end-to-end demo to the repository showing how to
-  publish a workflow, start a run, and inspect the completed run in the browser
-  console. Link the recording from this README.
+The [recorded end-to-end demo](docs/media/publish-run-inspect.gif) shows validation,
+publication, a separate **Run** action, completed tasks, and audit history in the
+browser console. See the [visual tour](docs/visual-tour.md) for still images and a
+step-by-step description.
 
 ### Start the durable runtime
 
