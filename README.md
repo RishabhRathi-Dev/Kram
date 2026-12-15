@@ -1,5 +1,7 @@
 # Kram
 
+![Kram — durable workflow orchestration. Design, publish, and run.](docs/media/github-social-preview.jpg)
+
 Kram is a workflow and job orchestration engine for durable business processes.
 It coordinates machine handlers and human tasks, persists execution in
 PostgreSQL, and supports parallel workflows, bounded loops, retries,
@@ -11,12 +13,47 @@ workflow authoring, release review, and runtime administration.
 
 ## See Kram in action
 
-![Kram console showing a four-task diamond workflow and the selected task's properties](docs/media/workflow-designer.png)
+![Animated console demo: validate, publish, start a run, inspect completed tasks, and load audit history](docs/media/publish-run-inspect.gif)
 
 Design a workflow on the canvas, publish a revision, then start and inspect a run.
-The [visual tour](docs/visual-tour.md) includes a
-[recorded console walkthrough](docs/visual-tour.md#publish-run-and-inspect),
-a completed run, and a human-review loop.
+**[Watch the MP4 demo](docs/media/publish-run-inspect.mp4)** ·
+[Static screenshots and guided tour](docs/visual-tour.md) ·
+[Try it locally](#quick-start)
+
+The 16-second recording uses the real console, PostgreSQL, and a local worker.
+It includes reading pauses and is not a benchmark.
+
+<details>
+<summary>View the workflow designer screenshot</summary>
+
+![Kram console showing a four-task diamond workflow and the selected task's properties](docs/media/workflow-designer.png)
+
+</details>
+
+## From draft to execution
+
+```mermaid
+flowchart LR
+    draft["Draft"] --> validate["Validate"]
+    validate --> publish["Publish"]
+    publish -->|"Explicit action"| run["Run"]
+    run --> tasks["Tasks"]
+    tasks --> inspect["State + audit"]
+```
+
+Publishing creates an immutable definition. **Run** is a separate action; each
+instance tracks its task state and audit history. The
+[workflow guide](docs/workflow-evolution.md#graph-execution) includes Mermaid
+diagrams for parallel dependencies and human-review loops.
+
+## How the pieces fit
+
+![Architecture overview: consoles and workers use the API, the Java engine persists state and audit in PostgreSQL, and optional brokers carry wakeups](docs/media/architecture-overview.svg)
+
+The engine owns task state and execution policy. Workers claim and report work
+through the API. PostgreSQL stores durable state; optional brokers deliver
+wakeups. See the [architecture guide](docs/architecture.md) for ports,
+transactions, and recovery guarantees.
 
 ## Documentation
 

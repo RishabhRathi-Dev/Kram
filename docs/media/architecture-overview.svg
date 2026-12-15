@@ -1,0 +1,92 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="810" viewBox="0 0 1440 810" role="img" aria-labelledby="title description">
+  <title id="title">Kram architecture overview</title>
+  <desc id="description">Browser and desktop clients use the HTTPS API, which delegates workflow policy to the Java engine. PostgreSQL commits workflow state, audit history, and outbox intent in one transaction. Workers claim and report tasks through the API. An optional outbox dispatcher publishes wakeups through Setu or Kafka; notifications prompt workers to claim work but do not grant ownership.</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M 1 1 L 9 5 L 1 9" fill="none" stroke="#476958" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></marker>
+    <marker id="wake-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M 1 1 L 9 5 L 1 9" fill="none" stroke="#9a8050" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></marker>
+    <style>
+      text { font-family: "Segoe UI", Arial, sans-serif; }
+      .eyebrow { font-size: 14px; font-weight: 700; letter-spacing: 2.4px; fill: #64796b; }
+      .title { font-size: 38px; font-weight: 650; fill: #243c2f; letter-spacing: -1px; }
+      .subtitle { font-size: 20px; fill: #65756b; }
+      .card { fill: #ffffff; stroke: #d7dfd3; stroke-width: 1.5; }
+      .label { font-size: 24px; font-weight: 650; fill: #243c2f; }
+      .body { font-size: 18px; fill: #65756b; }
+      .small { font-size: 16px; fill: #65756b; }
+      .pill { fill: #f0f4ec; }
+      .pill-text { font-size: 16px; font-weight: 600; fill: #476958; }
+      .flow { fill: none; stroke: #476958; stroke-width: 2.5; marker-end: url(#arrow); }
+      .optional { fill: none; stroke: #9a8050; stroke-width: 2.5; stroke-dasharray: 7 7; marker-end: url(#wake-arrow); }
+    </style>
+  </defs>
+
+  <rect width="1440" height="810" rx="24" fill="#f4f5f2"/>
+  <text class="eyebrow" x="64" y="57">KRAM / SYSTEM OVERVIEW</text>
+  <text class="title" x="64" y="109">One engine. Durable work. Any-language workers.</text>
+  <text class="subtitle" x="64" y="148">The engine owns execution policy; adapters connect people, storage, and task handlers.</text>
+
+  <!-- Solid paths carry commands or durable state. -->
+  <path class="flow" d="M 314 300 H 370"/>
+  <path class="flow" d="M 594 300 H 650"/>
+  <path class="flow" d="M 934 300 H 990"/>
+  <path class="flow" d="M 474 404 V 496" marker-start="url(#arrow)"/>
+  <text class="small" x="492" y="452">Claim / report</text>
+
+  <rect class="card" x="64" y="210" width="250" height="190" rx="16"/>
+  <rect class="pill" x="86" y="234" width="72" height="27" rx="7"/>
+  <text class="pill-text" x="99" y="253">CLIENTS</text>
+  <text class="label" x="86" y="300">Browser + desktop</text>
+  <text class="body" x="86" y="335">Design, publish, operate</text>
+  <text class="small" x="86" y="367">Applications can use the API.</text>
+
+  <rect class="card" x="374" y="210" width="220" height="190" rx="16"/>
+  <rect class="pill" x="396" y="234" width="75" height="27" rx="7"/>
+  <text class="pill-text" x="409" y="253">HTTPS</text>
+  <text class="label" x="396" y="300">Kram API</text>
+  <text class="body" x="396" y="335">JSON commands</text>
+  <text class="small" x="396" y="367">Identity and scopes</text>
+
+  <rect x="654" y="210" width="280" height="190" rx="16" fill="#284b3b"/>
+  <text x="676" y="254" font-size="15" font-weight="650" letter-spacing="1.3" fill="#bcd0bc">JAVA 25 / ENGINE</text>
+  <text x="676" y="300" font-size="26" font-weight="650" fill="#ffffff">Workflow policy</text>
+  <text x="676" y="335" font-size="18" fill="#d8e4d6">Graphs, leases, retries</text>
+  <text x="676" y="367" font-size="17" fill="#d8e4d6">Revisions and compensation</text>
+
+  <rect class="card" x="994" y="210" width="382" height="190" rx="16"/>
+  <text class="label" x="1016" y="256">PostgreSQL</text>
+  <text class="body" x="1016" y="293">One atomic transaction</text>
+  <rect class="pill" x="1016" y="316" width="94" height="36" rx="8"/>
+  <rect class="pill" x="1119" y="316" width="94" height="36" rx="8"/>
+  <rect class="pill" x="1222" y="316" width="132" height="36" rx="8"/>
+  <text class="pill-text" x="1039" y="340">State</text>
+  <text class="pill-text" x="1142" y="340">Audit</text>
+  <text class="pill-text" x="1239" y="340">Outbox intent</text>
+  <text class="small" x="1016" y="379">Durable recovery and execution history</text>
+
+  <!-- Optional wakeups never bypass the task-claim protocol. -->
+  <path class="optional" d="M 1185 404 V 450 H 794 V 496"/>
+  <text class="small" x="1008" y="436">Read durable outbox</text>
+  <path class="optional" d="M 934 595 H 990"/>
+  <path class="optional" d="M 1185 694 V 726 H 329 V 694"/>
+
+  <rect class="card" x="64" y="500" width="530" height="190" rx="16"/>
+  <rect class="pill" x="86" y="524" width="147" height="27" rx="7"/>
+  <text class="pill-text" x="99" y="543">ANY LANGUAGE</text>
+  <text class="label" x="86" y="588">Workers and task handlers</text>
+  <text class="body" x="86" y="623">Claim → start → heartbeat → complete / fail</text>
+  <text class="small" x="86" y="658">Durable polling continues with or without a broker.</text>
+
+  <rect class="card" x="654" y="500" width="280" height="190" rx="16"/>
+  <text class="eyebrow" x="676" y="543">OPTIONAL MESSAGING</text>
+  <text class="label" x="676" y="588">Outbox dispatcher</text>
+  <text class="body" x="676" y="623">Leases and publishes</text>
+  <text class="small" x="676" y="658">Retries delivery on failure</text>
+
+  <rect class="card" x="994" y="500" width="382" height="190" rx="16"/>
+  <text class="eyebrow" x="1016" y="543">OPTIONAL BROKER</text>
+  <text class="label" x="1016" y="588">Setu or Kafka</text>
+  <text class="body" x="1016" y="623">Workflow wakeup notifications</text>
+  <text class="small" x="1016" y="658">No task ownership or lease credentials</text>
+
+  <text class="small" x="720" y="771" text-anchor="middle">Wakeups prompt a task pass. Workers still claim ownership through the API.</text>
+</svg>

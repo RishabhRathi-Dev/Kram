@@ -1,7 +1,8 @@
 # Documentation media
 
-The [visual tour](../visual-tour.md) uses these repository-owned captures. They
-were recorded from the Rust/Leptos browser console with a fresh PostgreSQL
+The [visual tour](../visual-tour.md) combines product captures, diagrams, and
+repository artwork. Product captures were recorded from the Rust/Leptos browser
+console with a fresh PostgreSQL
 database, the real Kram engine, and its built-in `echo` worker. No responses or
 task states are mocked. The parallel-loop screenshot is an editor view; only
 the diamond workflow is executed in the recording.
@@ -12,7 +13,10 @@ the diamond workflow is executed in the recording.
 | `completed-run.png` | Actual completed run and four successful tasks; cropped to the run inspector |
 | `parallel-loop.png` | Named routes, parallel branches, and a human review task |
 | `publish-run-inspect.gif` | Continuous viewport capture of validation, publication, execution, and audit inspection |
+| `publish-run-inspect.mp4` | Seekable video of the same captured console session |
 | `capture.json` | Browser, viewport, definition revision, and verified task states |
+| `architecture-overview.svg` | Static, editable architecture schematic for README embeds and presentations |
+| `github-social-preview.jpg` | Repository banner and social-preview artwork, 1280 × 640 |
 
 PNG screenshots retain the original browser pixels. The silent GIF samples the
 viewport roughly twice per second, preserves elapsed timing, and reduces the
@@ -38,7 +42,7 @@ Install capture-only dependencies in ignored directories:
 npm install --prefix .runtime/media-tools --no-save playwright@1.62.1
 node .runtime/media-tools/node_modules/playwright/cli.js install chromium
 python -m venv .runtime/media-venv
-.runtime/media-venv/Scripts/python.exe -m pip install Pillow==13.0.0
+.runtime/media-venv/Scripts/python.exe -m pip install Pillow==13.0.0 imageio-ffmpeg==0.6.0
 $env:NODE_PATH = (Resolve-Path .runtime/media-tools/node_modules).Path
 ```
 
@@ -75,11 +79,14 @@ Capture prints a unique frame directory beneath `.runtime/`. Encode that exact
 directory, substituting its printed name below:
 
 ```powershell
-.runtime/media-venv/Scripts/python.exe scripts/encode-media.py .runtime/media-frames-XXXXXX
+.runtime/media-venv/Scripts/python.exe scripts/encode-media.py .runtime/media-frames-XXXXXX --mp4
 ```
 
-Screenshots and metadata are staged until capture and GIF encoding succeed.
-The encoder then replaces the five assets in this directory. The scripts check
+The MP4 uses the original PNG frames and timing, H.264 video, and no audio.
+The encoder dependency supplies FFmpeg; omit `--mp4` for a GIF-only export.
+
+Screenshots and metadata are staged until capture and requested encodings succeed.
+The encoder then replaces the capture assets in this directory. The scripts check
 that publication created no run, the worker completed all four tasks, audit
 events loaded, and the console reported no JavaScript errors. Inspect all three
 PNGs and play the GIF before committing. Check that graph nodes, outcomes,
@@ -95,3 +102,24 @@ New-Item -ItemType File .runtime/media-refresh/stop
 Shutdown stops Java and PostgreSQL and removes the operator token. The helper
 also stops after two hours. The isolated database and logs remain in the ignored
 data directory for troubleshooting.
+
+## GitHub repository artwork
+
+[`github-social-preview.jpg`](github-social-preview.jpg) is used as the README
+cover and is ready to upload as a repository social preview. It is an opaque
+1280 × 640 JPEG under 1 MB, matching
+[GitHub's recommended dimensions and file-size limit](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/customizing-your-repositorys-social-media-preview).
+Committing this image changes the README; GitHub's repository **Settings → Social
+preview → Edit → Upload an image** controls the image used when sharing the
+repository URL.
+
+The cover is conceptual brand artwork generated with the built-in image
+generation tool. The [saved prompt](github-artwork-prompt.md) documents its text,
+palette, and composition. The final export preserves its composition and uses
+JPEG encoding for a small download. It is separate from the real console captures.
+
+The architecture SVG is handwritten and contains no external images, scripts,
+or fonts. Edit its labels and paths when system boundaries change. Mermaid
+diagrams remain embedded in the root README, [architecture guide](../architecture.md),
+and [workflow guide](../workflow-evolution.md), so their sources can be reviewed
+with the documentation.
