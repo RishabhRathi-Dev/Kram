@@ -69,8 +69,9 @@ class PythonExamplesIT {
                 auth, workflows, runtime, new PrometheusMetrics(repository), clock)) {
             server.start();
             String url = "http://127.0.0.1:" + server.port();
-            var submitted = run("submit", "examples/python/submit.py", "--url", url,
-                    "--token-file", operatorToken.toString(), "--event", "examples/python/order-placed.json");
+            String[] submit = {"examples/python/submit.py", "--url", url, "--token-file", operatorToken.toString(),
+                    "--event", "examples/python/order-placed.json", "--idempotency-key", "order.placed:1001"};
+            var submitted = run("submit", submit);
             UUID id = UUID.fromString(JSON.readTree(submitted).path("id").asText());
             var state = temporary.resolve("worker-state");
 
@@ -108,6 +109,10 @@ class PythonExamplesIT {
                     assertEquals(1, receipts.count(), "A single logical receipt must produce a single local effect");
                 }
             }
+            var retried = JSON.readTree(run("resubmit", submit));
+            assertEquals(id.toString(), retried.path("id").asText());
+            assertEquals("COMPLETED", retried.path("status").asText());
+            assertEquals(1, runtime.workflows(null, 100, null, null).size());
         }
     }
 

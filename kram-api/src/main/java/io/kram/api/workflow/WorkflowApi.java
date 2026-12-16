@@ -32,6 +32,10 @@ public final class WorkflowApi {
         return WorkflowView.from(workflows.submit(definition, actor));
     }
 
+    public WorkflowView submit(WorkflowDefinition definition, Actor actor, String idempotencyKey) {
+        return WorkflowView.from(workflows.submit(definition, actor, idempotencyKey).workflow());
+    }
+
     public WorkflowDefinition publish(WorkflowDefinition definition, MigrationPlan migration, Actor actor) {
         return workflows.publish(definition, migration, actor);
     }

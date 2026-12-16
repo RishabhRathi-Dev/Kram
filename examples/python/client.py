@@ -3,6 +3,7 @@
 import argparse
 import json
 from pathlib import Path
+import re
 import ssl
 from urllib.error import HTTPError
 from urllib.parse import quote, urlsplit
@@ -49,9 +50,11 @@ class KramClient:
             handlers.append(HTTPSHandler(context=context))
         self.opener = build_opener(*handlers)
 
-    def request(self, method, path, body=None):
+    def request(self, method, path, body=None, *, idempotency_key=None):
         if not path.startswith("/") or path.startswith("//"):
             raise ValueError("Request path must be relative to the Kram origin")
+        if idempotency_key is not None and not re.fullmatch(r"[A-Za-z0-9._:-]{1,128}", idempotency_key):
+            raise ValueError("Idempotency key must match [A-Za-z0-9._:-]{1,128}")
         # Reread on each request so tokens can be rotated without restarting.
         token = self.token_file.read_text(encoding="utf-8-sig").strip()
         if not token:
@@ -61,6 +64,8 @@ class KramClient:
             "Authorization": f"Bearer {token}", "Content-Type": "application/json",
             "Accept": "application/json",
         })
+        if idempotency_key is not None:
+            request.add_header("Idempotency-Key", idempotency_key)
         try:
             with self.opener.open(request, timeout=10) as response:
                 payload = response.read()

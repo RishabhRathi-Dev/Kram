@@ -98,7 +98,17 @@ public final class KramHttpServer implements AutoCloseable {
                 principal.require("ops:read"); raw(exchange, 200, metrics.render(clock), "text/plain; version=0.0.4; charset=utf-8"); return;
             }
             if (method.equals("POST") && path.equals(List.of("workflows"))) {
-                principal.require("workflow:write"); send(exchange, 201, WorkflowSummary.from(workflows.submit(body(exchange, WorkflowDefinition.class), principal.actor()))); return;
+                principal.require("workflow:write");
+                var keys = exchange.getRequestHeaders().get("Idempotency-Key");
+                if (keys != null && keys.size() != 1) throw new IllegalArgumentException("Expected one idempotency key");
+                var definition = body(exchange, WorkflowDefinition.class);
+                if (keys == null) {
+                    send(exchange, 201, WorkflowSummary.from(workflows.submit(definition, principal.actor())));
+                } else {
+                    var result = workflows.submit(definition, principal.actor(), keys.getFirst());
+                    send(exchange, result.created() ? 201 : 200, WorkflowSummary.from(result.workflow()));
+                }
+                return;
             }
             if (method.equals("GET") && path.equals(List.of("workflows"))) {
                 principal.require("workflow:read"); var parameters = query(exchange.getRequestURI().getRawQuery());
@@ -239,6 +249,7 @@ public final class KramHttpServer implements AutoCloseable {
         catch (AccessDeniedException | TaskAccessDeniedException failure) { send(exchange, 403, Map.of("error", "Access denied")); }
         catch (NoSuchElementException failure) { send(exchange, 404, Map.of("error", "Resource not found")); }
         catch (IllegalArgumentException | NullPointerException failure) { send(exchange, 400, Map.of("error", "Invalid request")); }
+        catch (SubmissionConflictException failure) { send(exchange, 409, Map.of("error", failure.getMessage())); }
         catch (ConcurrentModificationException | IllegalStateException failure) { send(exchange, 409, Map.of("error", "State changed or operation is not valid")); }
         catch (RepositoryException failure) { send(exchange, 503, Map.of("error", "Database unavailable")); }
         catch (RuntimeException failure) {

@@ -75,7 +75,7 @@ transactions, and recovery guarantees.
 | Area | Supported behavior |
 | --- | --- |
 | Workflow execution | Dependency DAGs, named outcomes, nested fork/join graphs, bounded loops, human tasks, and custom task kinds |
-| Reliability | Durable leases, worker heartbeats, timeout recovery, bounded exponential retries, dead letters, cancellation, and terminal-instance replay |
+| Reliability | Optional idempotent submission, durable leases, worker heartbeats, timeout recovery, bounded exponential retries, dead letters, cancellation, and terminal-instance replay |
 | Compensation | Persisted saga steps in reverse completion order, including repeated loop visits and retryable compensation tasks |
 | Versioning | Immutable definition revisions, shared drafts, impact previews, publication with or without immediate migration, and migration across multiple revisions |
 | Scheduling and capacity | One-shot and timezone-aware UNIX cron schedules, durable catch-up, workflow concurrency, per-worker and handler-type limits, and task priorities |
@@ -153,15 +153,18 @@ worker's built-in `echo` handler:
 
 ```powershell
 $token = (Get-Content -Raw .runtime/secrets/admin-token).Trim()
-$submitted = curl.exe --fail-with-body --cacert .runtime/certs/ca.crt -H "Authorization: Bearer $token" -H "Content-Type: application/json" --data-binary "@examples/diamond.json" https://localhost:8443/workflows | ConvertFrom-Json
+$key = [guid]::NewGuid().ToString()
+$submitted = curl.exe --fail-with-body --cacert .runtime/certs/ca.crt -H "Authorization: Bearer $token" -H "Idempotency-Key: $key" -H "Content-Type: application/json" --data-binary "@examples/diamond.json" https://localhost:8443/workflows | ConvertFrom-Json
 $workflowId = $submitted.id
 curl.exe --fail-with-body --cacert .runtime/certs/ca.crt -H "Authorization: Bearer $token" "https://localhost:8443/workflows/$workflowId"
 ```
 
 The worker runs `validate`, then makes `a` and `b` eligible in parallel, and
 finishes with `finish`. Repeat the final GET to observe the terminal
-`COMPLETED` status. Each submission creates a new instance; do not automatically
-retry a submission whose response was lost.
+`COMPLETED` status. If the submission response is lost, repeat the POST with the
+same `$key`, identity, and definition to recover the run. Generate a new key for
+each intended run. Omitting the header creates a new instance on every successful
+POST. See [retrying submissions](docs/runtime.md#retrying-workflow-submissions).
 
 The [parallel-loop example](examples/parallel-loop.json) adds a human review
 with `again` and `approve` outcomes. The [saga example](examples/saga.json)

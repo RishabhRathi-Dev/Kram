@@ -39,23 +39,29 @@ public final class LocalWorker implements AutoCloseable {
         UUID token = assignment.lease().token();
         operations.start(workflowId, taskId, token);
         var heartbeatFailure = new java.util.concurrent.atomic.AtomicReference<RuntimeException>();
-        long interval = Math.max(10, leaseDuration.toMillis() / 3);
-        var heartbeat = heartbeats == null ? null : heartbeats.scheduleAtFixedRate(() -> {
+        Runnable renew = () -> {
             try { operations.heartbeat(workflowId, taskId, token, leaseDuration); }
             catch (RuntimeException failure) { heartbeatFailure.compareAndSet(null, failure); }
-        }, interval, interval, java.util.concurrent.TimeUnit.MILLISECONDS);
+        };
+        long interval = Math.max(10, leaseDuration.toMillis() / 3);
+        var heartbeat = heartbeats == null ? null : heartbeats.scheduleAtFixedRate(
+                renew, interval, interval, java.util.concurrent.TimeUnit.MILLISECONDS);
         Map<String, String> output;
         String outcome;
         try {
             var handler = handlers.get(assignment.task().type());
             if (handler == null) throw new IllegalStateException("No handler for task type: " + assignment.task().type());
-            output = Map.copyOf(handler.execute(new TaskContext(assignment,
-                    () -> operations.heartbeat(workflowId, taskId, token, leaseDuration))));
+            output = Map.copyOf(handler.execute(new TaskContext(assignment, () -> {
+                renew.run();
+                if (heartbeatFailure.get() != null) throw heartbeatFailure.get();
+            })));
             outcome = Objects.requireNonNull(handler.outcome(output), "Handler outcome");
         } catch (LeaseRejectedException expired) {
             throw expired;
         } catch (Exception failure) {
             if (failure instanceof InterruptedException) Thread.currentThread().interrupt();
+            // A lost renewal response leaves ownership uncertain. Let lease recovery decide.
+            if (heartbeatFailure.get() != null) throw heartbeatFailure.get();
             operations.fail(workflowId, taskId, token, failure.toString());
             return true;
         } finally { if (heartbeat != null) heartbeat.cancel(false); }

@@ -1,6 +1,7 @@
 package io.kram.engine.port.in;
 
 import io.kram.engine.domain.Workflow;
+import io.kram.engine.domain.WorkflowSubmission;
 import io.kram.engine.domain.WorkflowDefinition;
 import io.kram.engine.domain.Actor;
 import io.kram.engine.domain.MigrationPlan;
@@ -19,6 +20,10 @@ import java.util.UUID;
 public interface WorkflowOperations extends TaskOperations {
     Workflow submit(WorkflowDefinition definition);
     Workflow submit(WorkflowDefinition definition, Actor actor);
+    /** Repeating the same actor, key and definition returns the existing run without starting work. */
+    default WorkflowSubmission submit(WorkflowDefinition definition, Actor actor, String idempotencyKey) {
+        throw new UnsupportedOperationException("Idempotent submissions are not supported");
+    }
     /** Publish revision 1 without creating or scheduling a workflow instance. */
     WorkflowDefinition register(WorkflowDefinition definition, Actor actor);
     /** Current definitions ordered by name in Unicode codepoint order; after is exclusive. */

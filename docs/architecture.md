@@ -119,8 +119,11 @@ Instance concurrency is domain policy. Cross-instance worker/type limits are
 represented by `ExecutionLimits` and evaluated inside the repository's claim
 transaction. PostgreSQL capacity-increasing claims share a transaction advisory
 lock, preventing two independent sessions from both taking the last slot.
-Capacity exhaustion is ordinary no-work; optimistic version conflicts retry up
-to a bounded limit.
+If a handler type is full, the worker can still claim the highest-priority
+ready task of another supported type. Each attempt rechecks capacity under the
+same locking rules. The claim returns no work if the worker is at its limit or
+no eligible task has capacity. Optimistic version conflicts retry up to a
+bounded limit.
 
 Workers register capabilities and an expiring generation. Re-registration fences
 older generations. HTTP commands bind registration, lease ownership, and JWT
@@ -141,6 +144,7 @@ The database stores:
 | `kram_definition_revisions` | Every revision, migration plan, author, timestamp |
 | `kram_drafts` | Editable definition/editor JSON, independent version, author, timestamp |
 | `kram_workflows` | Queryable name/revision/version/status plus complete JSON snapshot |
+| `kram_submissions` | Actor and idempotency key mapped to a workflow ID and its original revision |
 | `kram_workflow_events` | Appended actor-attributed events and hash-chain material |
 | `kram_outbox` | Durable wakeups with lease token, expiry, attempts, retry time, last error |
 | `kram_workers` | Capabilities, generation, heartbeat expiry |
@@ -148,10 +152,16 @@ The database stores:
 | `kram_schema_versions` | Applied SQL migration checksums |
 
 The migration loader serializes startup upgrades and verifies previously applied
-checksums before applying new migrations. Draft storage is introduced by
-`V2__workflow_drafts.sql`; the original `V1__runtime.sql` remains unchanged so an
-existing database can upgrade without invalidating its recorded checksum. Edit
-schema behavior through a new migration, rather than rewriting an applied file.
+checksums before applying new migrations. `V2__workflow_drafts.sql` adds drafts.
+`V3__workflow_submissions.sql` adds keyed submissions. Each upgrade leaves the
+checksums of earlier migrations intact.
+
+For a keyed submission, the transaction reserves a unique actor and key before
+inserting the workflow. A deferred foreign key checks that the run exists at
+commit. A concurrent retry waits for that transaction and can take the key if
+it rolls back. After a commit, retries compare the request against the original
+immutable revision and return the current run without writing audit or outbox
+events.
 
 Ordinary changes lock the definition family and compare the instance version.
 Initial definition-only registration uses the same family lock as submission,
@@ -200,10 +210,11 @@ the lease. Broker acceptance followed by a crash can redeliver the same event ID
 Publication failure records a retry with bounded backoff. Wakeups contain workflow
 identity/version, never task lease credentials.
 
-A worker acknowledges a notification after scheduling a task pass. It still
-claims through the authenticated engine API. A bounded worker queue and periodic
-database-backed scan make lost/duplicated notifications harmless. Broker
-acknowledgment is independent of task completion.
+A worker offers each notification to a bounded queue and acknowledges it even
+if the queue is full. It claims work through the authenticated engine API.
+Periodic scans give each run in a page one opportunity before filling spare
+capacity with parallel claims. When the queue fills, the next scan resumes
+after the last accepted run so later runs still get a turn.
 
 ## Security and lifecycle
 

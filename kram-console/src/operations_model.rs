@@ -1,7 +1,7 @@
 use crate::evolution_model::MigrationPreview;
 use crate::model::Task;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -22,6 +22,46 @@ impl WorkflowSummary {
             self.status.as_str(),
             "COMPLETED" | "FAILED" | "CANCELLED" | "COMPENSATED" | "COMPENSATION_FAILED"
         )
+    }
+}
+
+pub const RUN_PAGE_SIZE: usize = 50;
+
+#[derive(Default)]
+pub struct RunList {
+    pub definition: String,
+    pub status: String,
+    pub rows: Vec<WorkflowSummary>,
+    pub next: Option<String>,
+    pub generation: u64,
+}
+
+impl RunList {
+    pub fn set_filters(&mut self, definition: String, status: String) {
+        self.definition = definition;
+        self.status = status;
+        self.rows.clear();
+        self.next = None;
+        // Editing a filter and then reverting it still invalidates an in-flight page.
+        self.generation = self.generation.wrapping_add(1);
+    }
+
+    pub fn apply_page(&mut self, page: Vec<WorkflowSummary>, append: bool) {
+        self.next = page
+            .last()
+            .filter(|_| page.len() == RUN_PAGE_SIZE)
+            .map(|run| run.id.clone());
+        if !append {
+            self.rows = page;
+            return;
+        }
+        for run in page {
+            if let Some(old) = self.rows.iter_mut().find(|old| old.id == run.id) {
+                *old = run;
+            } else {
+                self.rows.push(run);
+            }
+        }
     }
 }
 
@@ -83,6 +123,72 @@ pub struct Assignment {
     pub execution_key: String,
 }
 
+pub fn lease_seconds(input: &str) -> Result<u64, &'static str> {
+    input
+        .parse::<u64>()
+        .ok()
+        .filter(|seconds| (1..=604800).contains(seconds))
+        .ok_or("Lease duration must be 1–604800 seconds.")
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum HumanAction {
+    Start,
+    Heartbeat,
+    Complete,
+    Fail,
+}
+
+pub struct HumanResponse {
+    pub outcome: String,
+    pub output: String,
+    pub failure: String,
+}
+
+impl Default for HumanResponse {
+    fn default() -> Self {
+        Self {
+            outcome: "default".into(),
+            output: "{}".into(),
+            failure: String::new(),
+        }
+    }
+}
+
+impl HumanResponse {
+    pub fn request(
+        &self,
+        action: HumanAction,
+        token: &str,
+        lease: &str,
+    ) -> Result<(&'static str, Value), &'static str> {
+        match action {
+            HumanAction::Start => Ok(("start", json!({"token": token}))),
+            HumanAction::Heartbeat => Ok((
+                "heartbeat",
+                json!({"token": token, "leaseSeconds": lease_seconds(lease)?}),
+            )),
+            HumanAction::Complete => {
+                if self.outcome.trim().is_empty() {
+                    return Err("Choose an explicit outcome before completing the task.");
+                }
+                let output = serde_json::from_str::<BTreeMap<String, String>>(&self.output)
+                    .map_err(|_| "Output must be a JSON object with string values.")?;
+                Ok((
+                    "complete",
+                    json!({"token": token, "outcome": self.outcome, "output": output}),
+                ))
+            }
+            HumanAction::Fail => {
+                if self.failure.trim().is_empty() {
+                    return Err("Enter a failure reason.");
+                }
+                Ok(("fail", json!({"token": token, "error": self.failure})))
+            }
+        }
+    }
+}
+
 /// Only observations requested after a claim may invalidate its local receipt.
 #[derive(Clone, Debug)]
 pub struct ClaimObservation {
@@ -141,6 +247,133 @@ impl ReviewedInstance {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn run(id: usize) -> WorkflowSummary {
+        WorkflowSummary {
+            id: id.to_string(),
+            name: "example".into(),
+            status: "RUNNING".into(),
+            definition_version: 1,
+            task_statuses: BTreeMap::new(),
+        }
+    }
+
+    #[test]
+    fn changing_or_reverting_run_filters_discards_rows_cursor_and_in_flight_pages() {
+        let mut list = RunList::default();
+        for (definition, status) in [
+            ("example", ""),
+            ("example", "RUNNING"),
+            ("example", ""),
+            ("", ""),
+        ] {
+            list.apply_page((1..=RUN_PAGE_SIZE).map(run).collect(), false);
+            assert_eq!(list.next, Some(RUN_PAGE_SIZE.to_string()));
+            let previous = list.generation;
+            list.set_filters(definition.into(), status.into());
+            assert!(list.rows.is_empty());
+            assert!(list.next.is_none());
+            assert_ne!(previous, list.generation);
+        }
+        assert_ne!(list.generation, RunList::default().generation);
+    }
+
+    #[test]
+    fn paging_preserves_distinct_runs_and_refresh_replaces_them() {
+        let mut list = RunList::default();
+        list.apply_page((1..=RUN_PAGE_SIZE).map(run).collect(), false);
+        let mut changed = run(RUN_PAGE_SIZE);
+        changed.status = "COMPLETED".into();
+        list.apply_page(vec![changed, run(RUN_PAGE_SIZE + 1)], true);
+        assert_eq!(list.rows.len(), RUN_PAGE_SIZE + 1);
+        assert_eq!(list.rows[RUN_PAGE_SIZE - 1].status, "COMPLETED");
+        assert!(list.next.is_none());
+        list.apply_page(vec![run(1)], false);
+        assert_eq!(list.rows.len(), 1);
+    }
+
+    #[test]
+    fn each_human_action_sends_only_its_own_fields() {
+        let response = HumanResponse {
+            outcome: "again".into(),
+            output: r#"{"notes":"update case"}"#.into(),
+            failure: "draft failure".into(),
+        };
+        let request = |kind| response.request(kind, "token-1", "300").unwrap();
+        assert_eq!(
+            request(HumanAction::Start),
+            ("start", json!({"token":"token-1"}))
+        );
+        assert_eq!(
+            request(HumanAction::Heartbeat),
+            ("heartbeat", json!({"token":"token-1", "leaseSeconds":300}))
+        );
+        assert_eq!(
+            request(HumanAction::Complete),
+            (
+                "complete",
+                json!({"token":"token-1", "outcome":"again", "output":{"notes":"update case"}})
+            )
+        );
+        assert_eq!(
+            request(HumanAction::Fail),
+            ("fail", json!({"token":"token-1", "error":"draft failure"}))
+        );
+
+        let next = HumanResponse::default();
+        assert_eq!(
+            next.request(HumanAction::Complete, "token-2", "").unwrap(),
+            (
+                "complete",
+                json!({"token":"token-2", "outcome":"default", "output":{}})
+            )
+        );
+        assert!(next.request(HumanAction::Fail, "token-2", "").is_err());
+    }
+
+    #[test]
+    fn partial_response_allows_lease_renewal_and_validates_only_the_chosen_action() {
+        let mut response = HumanResponse {
+            output: "{".into(),
+            ..HumanResponse::default()
+        };
+        assert!(response.request(HumanAction::Start, "token", "").is_ok());
+        assert!(
+            response
+                .request(HumanAction::Complete, "token", "30")
+                .is_err()
+        );
+        for seconds in ["1", "604800"] {
+            assert!(
+                response
+                    .request(HumanAction::Heartbeat, "token", seconds)
+                    .is_ok()
+            );
+        }
+        for seconds in ["", "0", "604801"] {
+            assert!(
+                response
+                    .request(HumanAction::Heartbeat, "token", seconds)
+                    .is_err()
+            );
+        }
+        response.failure = "cannot continue".into();
+        assert!(response.request(HumanAction::Fail, "token", "").is_ok());
+        response.output = r#"{"count":5}"#.into();
+        assert!(
+            response
+                .request(HumanAction::Complete, "token", "")
+                .is_err()
+        );
+        response.output = "{}".into();
+        response.outcome = "   ".into();
+        assert!(
+            response
+                .request(HumanAction::Complete, "token", "")
+                .is_err()
+        );
+    }
+
     #[test]
     fn human_claim_ignores_old_reads_but_clears_on_migration_or_inactive_task() {
         let receipt = ClaimObservation {

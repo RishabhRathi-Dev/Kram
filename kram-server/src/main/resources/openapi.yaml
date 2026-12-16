@@ -50,11 +50,23 @@ paths:
       tags:
       - Workflows
       summary: Submit and start a workflow
-      description: 'Creates a new instance and registers its definition on first submission. First revision
-        must be 1; subsequent submissions must match the current published definition. This endpoint starts
-        execution; it is not a draft save. Required scope: `workflow:write` (or `kram:admin`).'
+      description: Starts a run and registers its definition on first submission. The first revision must
+        be 1. New runs must match the current published definition. Without an Idempotency-Key, each successful
+        submission creates a separate run. Requires `workflow:write` or `kram:admin`.
       operationId: submitWorkflow
       x-required-scope: workflow:write
+      parameters:
+      - name: Idempotency-Key
+        in: header
+        description: One case-sensitive key per intended run, scoped to actor kind and ID. Reuse the same
+          key and original parsed definition to recover a lost response, including after migration. A
+          different definition with that key returns 409. The binding lasts as long as the workflow.
+        required: false
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 128
+          pattern: ^[A-Za-z0-9._:-]+$
       requestBody:
         required: true
         content:
@@ -233,8 +245,15 @@ paths:
                       fork: review
                     maxVisits: 10000
       responses:
+        '200':
+          description: The current summary of the run previously submitted with this key. No new run was
+            created.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkflowSummary'
         '201':
-          description: Successful response.
+          description: Created a new workflow instance.
           content:
             application/json:
               schema:

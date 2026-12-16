@@ -22,7 +22,8 @@ public final class PostgresWorkflowRepository implements RuntimeRepository {
 
     /** Versioned, checksum-verified schema installation; serialized across server startups. */
     public void migrateSchema() {
-        var migrations = List.of(migration(1, "/db/V1__runtime.sql"), migration(2, "/db/V2__workflow_drafts.sql"));
+        var migrations = List.of(migration(1, "/db/V1__runtime.sql"), migration(2, "/db/V2__workflow_drafts.sql"),
+                migration(3, "/db/V3__workflow_submissions.sql"));
         tx(c -> {
             execute(c, "SELECT pg_advisory_xact_lock(12001,1)");
             execute(c, "CREATE TABLE IF NOT EXISTS kram_schema_versions(version integer PRIMARY KEY, checksum text NOT NULL)");
@@ -171,6 +172,36 @@ public final class PostgresWorkflowRepository implements RuntimeRepository {
     }
 
     @Override public boolean insert(Workflow workflow) { return tx(c -> insert(c, workflow)); }
+    @Override public WorkflowSubmission insertOnce(Workflow workflow, String idempotencyKey) {
+        var actor = workflow.auditTrail().getFirst().actor();
+        return tx(c -> {
+            // Reserve the key before taking the family lock. The deferred FK is checked at commit,
+            // so a failed insert frees the key and concurrent requests wait for the winner.
+            int reserved = execute(c, """
+                    INSERT INTO kram_submissions(actor_kind, actor_id, request_key, workflow_id, submitted_revision)
+                    VALUES(?,?,?,?,?) ON CONFLICT DO NOTHING
+                    """, actor.kind(), actor.id(), idempotencyKey, workflow.id(), workflow.definition().revision());
+            if (reserved == 1) {
+                if (!insert(c, workflow)) throw new IllegalStateException("Workflow id collision");
+                return new WorkflowSubmission(workflow, true);
+            }
+            try (var statement = c.prepareStatement("""
+                    SELECT w.data::text, r.data::text FROM kram_submissions s
+                    JOIN kram_workflows w ON w.id=s.workflow_id
+                    JOIN kram_definition_revisions r ON r.name=w.name AND r.revision=s.submitted_revision
+                    WHERE s.actor_kind=? AND s.actor_id=? AND s.request_key=?
+                    """)) {
+                parameters(statement, actor.kind(), actor.id(), idempotencyKey);
+                try (var row = statement.executeQuery()) {
+                    if (!row.next()) throw new SQLException("Missing workflow submission");
+                    var current = json.read(row.getString(1), Workflow.class);
+                    var original = json.read(row.getString(2), DefinitionRevision.class).definition();
+                    return WorkflowSubmission.existing(current, original, workflow.definition());
+                }
+            }
+        });
+    }
+
     private boolean insert(Connection c, Workflow workflow) throws SQLException {
         familyLock(c, workflow.definition().name());
         if (scalar(c, "SELECT id::text FROM kram_workflows WHERE id=?", workflow.id()).isPresent()) return false;
@@ -196,9 +227,8 @@ public final class PostgresWorkflowRepository implements RuntimeRepository {
             var current = json.read(stored.get(), Workflow.class);
             if (current.version() != expected) return false;
             if (!current.definition().equals(next.definition())) throw new IllegalArgumentException("Definition changes require atomic publication");
-            if (!limits.equals(ExecutionLimits.UNLIMITED)
-                    && !limits.permits(query(c, Workflow.class, "SELECT data::text FROM kram_workflows WHERE status IN ('RUNNING','COMPENSATING')"), next)) {
-                throw new CapacityExceededException();
+            if (!limits.equals(ExecutionLimits.UNLIMITED)) {
+                limits.requireCapacity(query(c, Workflow.class, "SELECT data::text FROM kram_workflows WHERE status IN ('RUNNING','COMPENSATING')"), next);
             }
             replace(c, current, next);
             return true;

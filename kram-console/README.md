@@ -201,11 +201,15 @@ See [workflow evolution semantics](../docs/workflow-evolution.md).
 
 ![Completed diamond run with all four tasks in SUCCESS state](../docs/media/completed-run.png)
 
-Expand **Runs & human tasks**. Filter by definition/status and select **Refresh runs**;
-**Load more runs** pages through terminal and active instances. **Open run**, **Open
-run by UUID**, or **Open latest run started here** selects the task-status view.
-**Refresh selected run** updates it. The optional five-second refresh toggle polls
-read-only state and stops on an error; requests are fenced when context changes.
+Expand **Runs & human tasks**. Filter by definition or status and select **Refresh
+runs**. Use **Load more runs** to page through terminal and active instances.
+Changing either filter clears the list and restarts paging on the next refresh.
+The selected run stays open.
+
+Choose **Open run**, **Open run by UUID**, or **Open latest run started here** to
+inspect task status. **Refresh selected run** updates it. The optional five-second
+refresh polls read-only state and stops on an error. The console ignores responses
+from a previous filter, identity, or environment.
 
 Use the displayed acknowledgment before **Cancel run** or **Replay as a new run**.
 Cancellation acts on an active instance. Replay creates a new instance from a
@@ -227,9 +231,11 @@ Under **Human task inbox**, set a lease duration and choose **Claim next human t
 Review its inputs, **Start task**, and **Renew lease** while working. Enter string
 output JSON and an explicit outcome such as `approve`, `again`, or `default`, then
 **Complete with outcome**. Alternatively, enter a reason and **Report task failure**.
-Claims stay in memory; switching runs, identities, environments, or reloading the
-page clears local claim state. The server remains authoritative about ownership,
-lease expiry, retries, and accepted outcomes.
+Each claim starts with a fresh response, including repeat visits to the same task.
+Starting a task or renewing its lease keeps unfinished responses local. The console
+clears the in-memory claim when you switch runs, identities, or environments,
+or reload the page. The server remains authoritative about ownership, lease expiry,
+retries, and accepted outcomes.
 
 ## Workers and schedules
 

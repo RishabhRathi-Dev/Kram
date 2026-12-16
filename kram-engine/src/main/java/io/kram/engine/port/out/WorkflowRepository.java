@@ -1,6 +1,7 @@
 package io.kram.engine.port.out;
 
 import io.kram.engine.domain.Workflow;
+import io.kram.engine.domain.WorkflowSubmission;
 import io.kram.engine.domain.WorkflowDefinition;
 import io.kram.engine.domain.MigrationPlan;
 import io.kram.engine.domain.DefinitionRevision;
@@ -19,6 +20,11 @@ import java.util.UUID;
  * coordinated with publication so no instance can be submitted on a stale revision. */
 public interface WorkflowRepository {
     boolean insert(Workflow workflow);
+    /** Atomically bind a key to the submitting actor and original revision with the workflow insert.
+     * On a duplicate return the current run, rejecting a different submitted definition. */
+    default WorkflowSubmission insertOnce(Workflow workflow, String idempotencyKey) {
+        throw new UnsupportedOperationException("Repository does not support idempotent submissions");
+    }
     /** Atomically register revision 1 and attributable history, without instances or dispatch events.
      * Return false when the name already exists, including an identical definition. Coordinate
      * with insert and publication using the same family lock. */

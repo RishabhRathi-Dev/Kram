@@ -1,6 +1,7 @@
 package io.kram.engine.application;
 
 import io.kram.engine.domain.Workflow;
+import io.kram.engine.domain.WorkflowSubmission;
 import io.kram.engine.domain.WorkflowDefinition;
 import io.kram.engine.domain.Actor;
 import io.kram.engine.domain.DefinitionRevision;
@@ -56,6 +57,17 @@ public final class WorkflowService implements WorkflowOperations {
         if (!repository.insert(workflow)) throw new IllegalStateException("Workflow id collision");
         observed(null, workflow, "SUBMITTED");
         return workflow;
+    }
+
+    @Override
+    public WorkflowSubmission submit(WorkflowDefinition definition, Actor actor, String idempotencyKey) {
+        if (idempotencyKey == null || !idempotencyKey.matches("[A-Za-z0-9._:-]{1,128}")) {
+            throw new IllegalArgumentException("Invalid idempotency key");
+        }
+        var workflow = Workflow.create(UUID.randomUUID(), Objects.requireNonNull(definition), clock.instant(), Objects.requireNonNull(actor));
+        var result = repository.insertOnce(workflow, idempotencyKey);
+        if (result.created()) observed(null, workflow, "SUBMITTED");
+        return result;
     }
 
     @Override
@@ -191,16 +203,24 @@ public final class WorkflowService implements WorkflowOperations {
 
     @Override
     public Optional<TaskAssignment> claim(UUID id, Actor actor, Set<String> kinds, Set<String> types, Duration duration) {
-        kinds = Set.copyOf(kinds);
-        types = Set.copyOf(types);
-        var acceptedKinds = kinds;
-        var acceptedTypes = types;
+        var acceptedKinds = Set.copyOf(kinds);
+        var remainingTypes = Set.copyOf(types);
         UUID token = UUID.randomUUID();
         Workflow workflow;
-        try {
-            workflow = update(id, current -> current.claim(actor.id(), acceptedKinds, acceptedTypes, duration, token, clock.instant()),
-                    actor, "CLAIMED", null, Map.of("receipt", Workflow.receipt(token)));
-        } catch (CapacityExceededException full) { return Optional.empty(); }
+        while (true) {
+            var acceptedTypes = remainingTypes;
+            try {
+                workflow = update(id, current -> current.claim(actor.id(), acceptedKinds, acceptedTypes, duration, token, clock.instant()),
+                        actor, "CLAIMED", null, Map.of("receipt", Workflow.receipt(token)));
+                break;
+            } catch (CapacityExceededException full) {
+                // Empty means wildcard only for the initial request. Each retry must narrow the candidates.
+                var alternatives = new java.util.HashSet<>(full.alternativeTypes());
+                if (!acceptedTypes.isEmpty()) alternatives.retainAll(acceptedTypes);
+                if (alternatives.isEmpty() || alternatives.equals(acceptedTypes)) return Optional.empty();
+                remainingTypes = alternatives;
+            }
+        }
         return workflow.tasks().values().stream()
                 .filter(task -> task.lease() != null && token.equals(task.lease().token()))
                 .map(task -> new TaskAssignment(id, task.definition(), task.attempt(), task.lease(), task.executionKey())).findFirst();

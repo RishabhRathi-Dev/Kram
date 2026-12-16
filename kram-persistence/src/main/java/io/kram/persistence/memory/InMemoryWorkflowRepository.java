@@ -18,6 +18,9 @@ import java.util.UUID;
 
 /** Development adapter only. State is lost when this process stops. */
 public final class InMemoryWorkflowRepository implements RuntimeRepository {
+    private record SubmissionKey(Actor actor, String key) { }
+    private record Submission(UUID workflowId, WorkflowDefinition definition) { }
+    private final HashMap<SubmissionKey, Submission> submissions = new HashMap<>();
     private final HashMap<UUID, Workflow> workflows = new HashMap<>();
     private final HashMap<String, List<DefinitionRevision>> definitions = new HashMap<>();
     private final HashMap<UUID, WorkflowDraft> drafts = new HashMap<>();
@@ -50,6 +53,18 @@ public final class InMemoryWorkflowRepository implements RuntimeRepository {
         workflows.put(workflow.id(), workflow);
         enqueue(workflow);
         return true;
+    }
+
+    @Override
+    public synchronized WorkflowSubmission insertOnce(Workflow workflow, String idempotencyKey) {
+        var key = new SubmissionKey(workflow.auditTrail().getFirst().actor(), idempotencyKey);
+        var previous = submissions.get(key);
+        if (previous != null) {
+            return WorkflowSubmission.existing(workflows.get(previous.workflowId()), previous.definition(), workflow.definition());
+        }
+        if (!insert(workflow)) throw new IllegalStateException("Workflow id collision");
+        submissions.put(key, new Submission(workflow.id(), workflow.definition()));
+        return new WorkflowSubmission(workflow, true);
     }
 
     @Override
@@ -215,7 +230,7 @@ public final class InMemoryWorkflowRepository implements RuntimeRepository {
     public synchronized boolean compareAndSet(long expected, Workflow replacement, ExecutionLimits limits) {
         var current = workflows.get(replacement.id());
         if (current == null || current.version() != expected) return false;
-        if (!limits.permits(List.copyOf(workflows.values()), replacement)) throw new CapacityExceededException();
+        if (!limits.equals(ExecutionLimits.UNLIMITED)) limits.requireCapacity(List.copyOf(workflows.values()), replacement);
         return compareAndSet(expected, replacement);
     }
 

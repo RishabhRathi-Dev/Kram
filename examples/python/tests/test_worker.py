@@ -29,6 +29,36 @@ def assignment():
 
 
 class OrderExampleTest(unittest.TestCase):
+    def test_submission_key_stabilizes_the_definition_across_retries(self):
+        key = "order.placed:evt-order-1001"
+        order = copy.deepcopy(EVENT)
+        original = definition_from_event(order, key)
+        item = order["data"]["items"][0]
+        order["data"]["items"][0] = dict(reversed(item.items()))
+        self.assertEqual(original, definition_from_event(order, key))
+        self.assertNotEqual(original["name"], definition_from_event(order, "another-key")["name"])
+        order["data"]["orderId"] = "another-order"
+        self.assertNotEqual(original["name"], definition_from_event(order, key)["name"])
+        self.assertNotEqual(definition_from_event(EVENT)["name"], definition_from_event(EVENT)["name"])
+
+    def test_submission_header_is_opt_in_and_validated(self):
+        with tempfile.TemporaryDirectory() as state:
+            token = Path(state) / "token"
+            token.write_text("test-token")
+            client = KramClient("http://127.0.0.1", token)
+            with patch.object(client.opener, "open") as send:
+                send.return_value.__enter__.return_value.read.return_value = b"{}"
+                for key in ("a", "order.placed:evt_order-1001", "Z" * 128, None):
+                    with self.subTest(key=key):
+                        client.request("POST", "/workflows", {}, idempotency_key=key)
+                        headers = {k.lower(): v for k, v in send.call_args.args[0].header_items()}
+                        self.assertEqual(key, headers.get("idempotency-key"))
+                send.reset_mock()
+                for key in ("", "a b", "a/b", "end\n", "caf\u00e9", "z" * 129):
+                    with self.subTest(key=key), self.assertRaises(ValueError):
+                        client.request("POST", "/workflows", {}, idempotency_key=key)
+                send.assert_not_called()
+
     def test_receipt_retry_reuses_effect_but_new_execution_creates_one(self):
         work = assignment()
         with tempfile.TemporaryDirectory() as state:

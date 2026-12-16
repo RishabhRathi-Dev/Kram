@@ -5,7 +5,6 @@ use crate::evolution_model::{MigrationPreview, parse_mapping};
 use crate::operations_model::*;
 use leptos::prelude::*;
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -43,15 +42,17 @@ pub fn OperationsPanel() -> impl IntoView {
 #[component]
 fn RunMonitor() -> impl IntoView {
     let editor = use_context::<EditorContext>().expect("editor context");
-    let runs = RwSignal::new(Vec::<WorkflowSummary>::new());
+    let runs = RwSignal::new(RunList::default());
     let selected = RwSignal::new(String::new());
-    let definition = RwSignal::new(String::new());
-    let status = RwSignal::new(String::new());
     let loading = RwSignal::new(false);
     let auto = RwSignal::new(false);
     let error = RwSignal::new(String::new());
-    let more = RwSignal::new(false);
     let alive = lifetime();
+    let set_filters = move |definition, status| {
+        runs.update(|list| list.set_filters(definition, status));
+        loading.set(false);
+        error.set(String::new());
+    };
     let refresh = Callback::new(move |append: bool| {
         if loading.get_untracked()
             || editor.busy.get_untracked()
@@ -60,25 +61,19 @@ fn RunMonitor() -> impl IntoView {
             return;
         }
         let epoch = editor.epoch.get_untracked();
-        let after = if append {
-            runs.get_untracked().last().map(|run| run.id.clone())
-        } else {
-            None
-        };
-        let mut path = "/workflows?includeTerminal=true&limit=50".to_owned();
-        if !definition.get_untracked().trim().is_empty() {
-            path.push_str(&format!(
-                "&definition={}",
-                segment(definition.get_untracked().trim())
-            ));
+        let list = runs.read_untracked();
+        let generation = list.generation;
+        let mut path = format!("/workflows?includeTerminal=true&limit={RUN_PAGE_SIZE}");
+        if !list.definition.trim().is_empty() {
+            path.push_str(&format!("&definition={}", segment(list.definition.trim())));
         }
-        if !status.get_untracked().is_empty() {
-            path.push_str(&format!("&status={}", segment(&status.get_untracked())));
+        if !list.status.is_empty() {
+            path.push_str(&format!("&status={}", segment(&list.status)));
         }
-        if let Some(after) = after {
-            path.push_str(&format!("&after={}", segment(&after)));
+        if append {
+            let Some(after) = &list.next else { return };
+            path.push_str(&format!("&after={}", segment(after)));
         }
-        let filter = (definition.get_untracked(), status.get_untracked());
         let client = ApiClient::new(editor.token.get_untracked());
         let alive = alive.clone();
         loading.set(true);
@@ -87,30 +82,11 @@ fn RunMonitor() -> impl IntoView {
             let response = client
                 .request::<Vec<WorkflowSummary>>("GET", &path, None)
                 .await;
-            if !current(&alive, editor, epoch) {
-                return;
-            }
-            if filter != (definition.get_untracked(), status.get_untracked()) {
-                loading.set(false);
+            if !current(&alive, editor, epoch) || runs.read_untracked().generation != generation {
                 return;
             }
             match response {
-                Ok(page) => {
-                    more.set(page.len() == 50);
-                    if append {
-                        runs.update(|runs| {
-                            for run in page {
-                                if let Some(old) = runs.iter_mut().find(|old| old.id == run.id) {
-                                    *old = run;
-                                } else {
-                                    runs.push(run);
-                                }
-                            }
-                        });
-                    } else {
-                        runs.set(page);
-                    }
-                }
+                Ok(page) => runs.update(|list| list.apply_page(page, append)),
                 Err(message) => {
                     error.set(message);
                     auto.set(false);
@@ -122,7 +98,7 @@ fn RunMonitor() -> impl IntoView {
     polling(auto, Callback::new(move |()| refresh.run(false)));
     Effect::new(move |_| {
         let _ = editor.epoch.get();
-        runs.set(vec![]);
+        runs.set(RunList::default());
         selected.set(String::new());
         error.set(String::new());
         loading.set(false);
@@ -130,14 +106,23 @@ fn RunMonitor() -> impl IntoView {
     });
     view! {
         <details class="json-panel operations-panel"><summary>"Runs & human tasks"<span>"State, audit history, and reviewed migrations"</span></summary><div class="json-content">
-            <div class="form-row"><label>"Definition filter"<input prop:value=move || definition.get() on:input=move |event| definition.set(event_target_value(&event)) placeholder="All definitions"/></label><label>"Status filter"<select prop:value=move || status.get() on:change=move |event| status.set(event_target_value(&event))><option value="">"All states"</option>{["CREATED","RUNNING","COMPLETED","FAILED","CANCELLED","COMPENSATING","COMPENSATED","COMPENSATION_FAILED"].into_iter().map(|status| view! { <option value=status>{status}</option> }).collect_view()}</select></label></div>
+            <div class="form-row">
+                <label>"Definition filter"<input prop:value=move || runs.read().definition.clone() on:input=move |event| {
+                    let status = runs.read_untracked().status.clone();
+                    set_filters(event_target_value(&event), status);
+                } placeholder="All definitions"/></label>
+                <label>"Status filter"<select prop:value=move || runs.read().status.clone() on:change=move |event| {
+                    let definition = runs.read_untracked().definition.clone();
+                    set_filters(definition, event_target_value(&event));
+                }><option value="">"All states"</option>{["CREATED","RUNNING","COMPLETED","FAILED","CANCELLED","COMPENSATING","COMPENSATED","COMPENSATION_FAILED"].into_iter().map(|status| view! { <option value=status>{status}</option> }).collect_view()}</select></label>
+            </div>
             <div class="toolbar-actions"><button class="secondary" disabled=move || loading.get() || editor.busy.get() || !ApiClient::available(&editor.token.get()) on:click=move |_| refresh.run(false)>"Refresh runs"</button><label class="checkbox-label"><input type="checkbox" prop:checked=move || auto.get() on:change=move |event| { auto.set(event_target_checked(&event)); if auto.get_untracked() { refresh.run(false); } }/>"Refresh every 5 seconds"</label></div>
             <p class="issue" role="status">{move || error.get()}</p>
-            <div class="table-scroll"><table><thead><tr><th>"Run"</th><th>"Definition"</th><th>"Revision"</th><th>"State"</th><th>"Tasks"</th><th>"Inspect"</th></tr></thead><tbody>{move || runs.get().into_iter().map(|run| {
+            <div class="table-scroll"><table><thead><tr><th>"Run"</th><th>"Definition"</th><th>"Revision"</th><th>"State"</th><th>"Tasks"</th><th>"Inspect"</th></tr></thead><tbody>{move || runs.read().rows.iter().map(|run| {
                 let id = run.id.clone();
-                view! { <tr><td><code>{run.id}</code></td><td>{run.name}</td><td>{run.definition_version}</td><td>{run.status}</td><td>{run.task_statuses.len()}</td><td><button class="small-button" disabled=move || editor.busy.get() on:click=move |_| selected.set(id.clone())>"Open run"</button></td></tr> }
+                view! { <tr><td><code>{run.id.clone()}</code></td><td>{run.name.clone()}</td><td>{run.definition_version}</td><td>{run.status.clone()}</td><td>{run.task_statuses.len()}</td><td><button class="small-button" disabled=move || editor.busy.get() on:click=move |_| selected.set(id.clone())>"Open run"</button></td></tr> }
             }).collect_view()}</tbody></table></div>
-            <Show when=move || more.get()><button class="small-button" disabled=move || loading.get() on:click=move |_| { auto.set(false); refresh.run(true); }>"Load more runs"</button></Show>
+            <Show when=move || runs.read().next.is_some()><button class="small-button" disabled=move || loading.get() on:click=move |_| { auto.set(false); refresh.run(true); }>"Load more runs"</button></Show>
             <label>"Open run by UUID"<input disabled=move || editor.busy.get() prop:value=move || selected.get() on:change=move |event| selected.set(event_target_value(&event).trim().into()) placeholder="Run ID"/></label>
             <button class="text-button" disabled=move || editor.busy.get() || editor.last_run.get().is_none() on:click=move |_| { if let Some(id) = editor.last_run.get_untracked() { selected.set(id); } }>"Open latest run started here"</button>
             <RunInspector selected auto/>
@@ -497,9 +482,6 @@ fn HumanTaskPanel(
     let assignment = RwSignal::new(None::<Assignment>);
     let observation = RwSignal::new(None::<ClaimObservation>);
     let lease = RwSignal::new("300".to_owned());
-    let outcome = RwSignal::new("default".to_owned());
-    let output = RwSignal::new("{}".to_owned());
-    let failure = RwSignal::new(String::new());
     let status = RwSignal::new(String::new());
     let started = RwSignal::new(false);
     Effect::new(move |_| {
@@ -509,8 +491,6 @@ fn HumanTaskPanel(
         observation.set(None);
         started.set(false);
         status.set(String::new());
-        output.set("{}".into());
-        outcome.set("default".into());
     });
     Effect::new(move |_| {
         let summary = detail.get();
@@ -534,10 +514,10 @@ fn HumanTaskPanel(
         }
     });
     let claim = move |_| {
-        let duration = match lease.get_untracked().parse::<u64>() {
-            Ok(value) if (1..=604800).contains(&value) => value,
-            _ => {
-                status.set("Lease duration must be 1–604800 seconds.".into());
+        let duration = match lease_seconds(&lease.get_untracked()) {
+            Ok(value) => value,
+            Err(message) => {
+                status.set(message.into());
                 return;
             }
         };
@@ -582,35 +562,23 @@ fn HumanTaskPanel(
             refresh.run(());
         });
     };
-    let action = Callback::new(move |action: &'static str| {
+    let action = move |kind: HumanAction, response: RwSignal<HumanResponse>| {
         let Some(claim) = assignment.get_untracked() else {
             return;
         };
-        let values = match serde_json::from_str::<BTreeMap<String, String>>(&output.get_untracked())
-        {
-            Ok(value) => value,
-            Err(_) if action == "complete" => {
-                status.set("Output must be a JSON object with string values.".into());
+        let (action, body) = match response.read_untracked().request(
+            kind,
+            &claim.lease.token,
+            &lease.get_untracked(),
+        ) {
+            Ok(request) => request,
+            Err(message) => {
+                status.set(message.into());
                 return;
             }
-            Err(_) => BTreeMap::new(),
         };
-        let duration = lease.get_untracked().parse::<u64>().unwrap_or(0);
-        if action == "heartbeat" && !(1..=604800).contains(&duration) {
-            status.set("Lease duration must be 1–604800 seconds.".into());
-            return;
-        }
-        if action == "complete" && outcome.get_untracked().trim().is_empty() {
-            status.set("Choose an explicit outcome before completing the task.".into());
-            return;
-        }
-        if action == "fail" && failure.get_untracked().trim().is_empty() {
-            status.set("Enter a failure reason.".into());
-            return;
-        }
         let epoch = editor.epoch.get_untracked();
         let client = ApiClient::new(editor.token.get_untracked());
-        let body = json!({"token":claim.lease.token,"leaseSeconds":duration,"outcome":outcome.get_untracked(),"output":values,"error":failure.get_untracked()});
         editor.busy.set(true);
         spawn_local(async move {
             let result = client
@@ -633,11 +601,12 @@ fn HumanTaskPanel(
             }
             match result {
                 Ok(_) => {
-                    if action == "start" {
+                    if kind == HumanAction::Start {
                         started.set(true);
                     }
-                    if action == "complete" || action == "fail" {
+                    if matches!(kind, HumanAction::Complete | HumanAction::Fail) {
                         assignment.set(None);
+                        observation.set(None);
                         started.set(false);
                     }
                     status.set(format!("Task {action} accepted."));
@@ -645,6 +614,7 @@ fn HumanTaskPanel(
                 Err(message) => {
                     if message.starts_with("HTTP 409") {
                         assignment.set(None);
+                        observation.set(None);
                         started.set(false);
                     }
                     status.set(message);
@@ -653,8 +623,35 @@ fn HumanTaskPanel(
             editor.busy.set(false);
             refresh.run(());
         });
-    });
-    view! { <details class="advanced"><summary>"Human task inbox"</summary><p class="field-hint">"Use a human identity with task:claim and task:act. Claim credentials stay in memory and are cleared when you switch runs or environments."</p><fieldset class="task-form" disabled=move || editor.busy.get()><label>"Lease duration (seconds)"<input type="number" min="1" max="604800" prop:value=move || lease.get() on:input=move |event| lease.set(event_target_value(&event))/></label><button class="secondary" disabled=move || assignment.get().is_some() on:click=claim>"Claim next human task"</button>{move || assignment.get().map(|claim| view! { <p><strong>{claim.task.id}</strong>" · "{format!("attempt {} · owner {}", claim.attempt, claim.lease.worker_id)}<br/>"Claimed lease expires at "{claim.lease.expires_at}<br/><small>"Execution key: "{claim.execution_key}</small></p><dl>{claim.task.input.into_iter().map(|(key,value)| view! { <dt>{key}</dt><dd>{value}</dd> }).collect_view()}</dl> })}<Show when=move || assignment.get().is_some()><div class="toolbar-actions"><button class="secondary" disabled=move || started.get() on:click=move |_| action.run("start")>"Start task"</button><button class="secondary" on:click=move |_| action.run("heartbeat")>"Renew lease"</button></div><label>"Outcome"<input prop:value=move || outcome.get() on:input=move |event| outcome.set(event_target_value(&event)) placeholder="default, approve, again…"/></label><label>"Output JSON"<textarea rows="4" prop:value=move || output.get() on:input=move |event| output.set(event_target_value(&event))></textarea></label><button class="primary" disabled=move || !started.get() on:click=move |_| action.run("complete")>"Complete with outcome"</button><label>"Failure reason"<input prop:value=move || failure.get() on:input=move |event| failure.set(event_target_value(&event))/></label><button class="secondary" disabled=move || !started.get() on:click=move |_| action.run("fail")>"Report task failure"</button></Show></fieldset><p role="status">{move || status.get()}</p></details> }
+    };
+    view! {
+        <details class="advanced">
+            <summary>"Human task inbox"</summary>
+            <p class="field-hint">"Use a human identity with task:claim and task:act. Claim credentials stay in memory and are cleared when you switch runs or environments."</p>
+            <fieldset class="task-form" disabled=move || editor.busy.get()>
+                <label>"Lease duration (seconds)"<input type="number" min="1" max="604800" prop:value=move || lease.get() on:input=move |event| lease.set(event_target_value(&event))/></label>
+                <button class="secondary" disabled=move || assignment.read().is_some() on:click=claim>"Claim next human task"</button>
+                {move || assignment.get().map(|claim| {
+                    // Scope the response to this claim, including repeat visits to the same task.
+                    let response = RwSignal::new(HumanResponse::default());
+                    view! {
+                        <p><strong>{claim.task.id}</strong>" · "{format!("attempt {} · owner {}", claim.attempt, claim.lease.worker_id)}<br/>"Claimed lease expires at "{claim.lease.expires_at}<br/><small>"Execution key: "{claim.execution_key}</small></p>
+                        <dl>{claim.task.input.into_iter().map(|(key,value)| view! { <dt>{key}</dt><dd>{value}</dd> }).collect_view()}</dl>
+                        <div class="toolbar-actions">
+                            <button class="secondary" disabled=move || started.get() on:click=move |_| action(HumanAction::Start, response)>"Start task"</button>
+                            <button class="secondary" on:click=move |_| action(HumanAction::Heartbeat, response)>"Renew lease"</button>
+                        </div>
+                        <label>"Outcome"<input prop:value=move || response.read().outcome.clone() on:input=move |event| response.update(|form| form.outcome = event_target_value(&event)) placeholder="default, approve, again…"/></label>
+                        <label>"Output JSON"<textarea rows="4" prop:value=move || response.read().output.clone() on:input=move |event| response.update(|form| form.output = event_target_value(&event))></textarea></label>
+                        <button class="primary" disabled=move || !started.get() on:click=move |_| action(HumanAction::Complete, response)>"Complete with outcome"</button>
+                        <label>"Failure reason"<input prop:value=move || response.read().failure.clone() on:input=move |event| response.update(|form| form.failure = event_target_value(&event))/></label>
+                        <button class="secondary" disabled=move || !started.get() on:click=move |_| action(HumanAction::Fail, response)>"Report task failure"</button>
+                    }
+                })}
+            </fieldset>
+            <p role="status">{move || status.get()}</p>
+        </details>
+    }
 }
 
 #[component]

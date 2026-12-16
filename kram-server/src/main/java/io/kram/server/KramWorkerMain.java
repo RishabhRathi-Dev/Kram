@@ -34,14 +34,15 @@ public final class KramWorkerMain {
         var membership = Executors.newSingleThreadScheduledExecutor(Thread.ofVirtual().factory());
         var membershipFailure = new AtomicReference<RuntimeException>();
         membership.scheduleWithFixedDelay(() -> { try { client.heartbeatWorker(lifetime); } catch (RuntimeException failure) { membershipFailure.compareAndSet(null, failure); } }, 10, 10, TimeUnit.SECONDS);
-        java.util.function.Consumer<UUID> wake = workflow -> {
-            try { pool.execute(() -> { try { worker.runOnce(workflow); } catch (RuntimeException failure) { System.getLogger(KramWorkerMain.class.getName()).log(System.Logger.Level.WARNING, "Task pass failed; durable recovery will retry", failure); } }); }
-            catch (RejectedExecutionException full) { /* durable fallback polling supplies backpressure */ }
-        };
+        var dispatcher = new WorkerDispatcher(pool, concurrency, workflow -> {
+            try { worker.runOnce(workflow); }
+            catch (RuntimeException failure) { System.getLogger(KramWorkerMain.class.getName()).log(System.Logger.Level.WARNING, "Task pass failed; durable recovery will retry", failure); }
+        });
         var broker = Environment.broker(id); var json = new JsonCodec();
         var subscription = broker.subscriber() == null ? null : broker.subscriber().subscribe(Environment.value("KRAM_TOPIC", "kram-workflows"), "kram-workers", delivery -> {
             var event = json.read(new String(delivery.message().payload(), java.nio.charset.StandardCharsets.UTF_8), DispatchEvent.class);
-            wake.accept(event.workflowId()); delivery.ack();
+            dispatcher.offer(event.workflowId()); // Durable polling recovers wakeups when the pool is full.
+            delivery.ack();
         });
         Runtime.getRuntime().addShutdownHook(new Thread(() -> {
             if (subscription != null) subscription.close(); broker.close(); membership.shutdownNow(); pool.shutdown();
@@ -52,9 +53,7 @@ public final class KramWorkerMain {
         while (!Thread.currentThread().isInterrupted()) {
             if (membershipFailure.get() != null) throw membershipFailure.get();
             try {
-                var page = client.active(cursor);
-                for (var workflow : page) for (int i = 0; i < concurrency; i++) wake.accept(workflow);
-                cursor = page.isEmpty() ? null : page.getLast();
+                cursor = dispatcher.dispatchPage(cursor, client.active(cursor));
             } catch (RuntimeException failure) { System.getLogger(KramWorkerMain.class.getName()).log(System.Logger.Level.WARNING, "Worker scan will retry", failure); }
             Thread.sleep(1000);
         }

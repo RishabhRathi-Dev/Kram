@@ -175,6 +175,11 @@ uses 30-second task leases with automatic heartbeats. Re-registering the same ID
 advances its generation and fences the old process. Each concurrent worker needs
 its own identity/token; do not share an ID among replicas.
 
+If a Java worker loses a task heartbeat response, the server may still have
+renewed that lease. The worker propagates the renewal error and leaves the
+attempt for lease recovery. This applies to automatic heartbeats and explicit
+calls to `context.heartbeat().run()` from a handler.
+
 The built-in Java handlers are `echo` and deliberate demonstration `fail`. Extend
 that worker by implementing `TaskHandlerProvider` and registering it with Java
 ServiceLoader in a worker plugin JAR on its classpath. Workers in other languages
@@ -237,9 +242,10 @@ only the reviewed version. Stale updates/deletes return HTTP 409; reload and
 reconcile your edits before retrying. Drafts are shared among authorized authors.
 
 Startup verifies every applied migration checksum and atomically applies pending
-migrations. V2 introduces the draft table without modifying V1.
-Unknown schema versions and checksum changes stop startup. Back up the database
-before upgrading the deployed runtime.
+migrations. V2 adds shared drafts and V3 adds submission keys. Both preserve
+existing runs. Unknown schema versions and checksum changes stop startup, so
+older servers cannot restart against a V3 database. Back up the database before
+upgrading the deployed runtime.
 
 ### Swagger UI
 
@@ -299,7 +305,7 @@ schemas and examples.
 | `GET /drafts?after=UUID&limit=100`, `GET /drafts/{id}` | `definition:write` | Shared draft list or one versioned draft |
 | `PUT /drafts/{id}` | `definition:write` | `{name,definition,editor,expectedVersion}`; atomic draft update |
 | `DELETE /drafts/{id}?version=VERSION` | `definition:write` | Delete the reviewed draft version |
-| `POST /workflows` | `workflow:write` | WorkflowDefinition -> public summary |
+| `POST /workflows` | `workflow:write` | WorkflowDefinition → public summary, optional [`Idempotency-Key`](#retrying-workflow-submissions) |
 | `GET /workflows?after=UUID&limit=100` | `workflow:read` | Active instance IDs/statuses, keyset pagination |
 | `GET /workflows?includeTerminal=true&definition=NAME&status=STATUS` | `workflow:read` | Paged full summaries, including terminal instances; optional exact filters |
 | `GET /workflows/{id}` | `workflow:read` | Public summary; no tokens or audit outputs |
@@ -367,9 +373,31 @@ message text:
 | `500` | Unexpected server failure | Inspect server logs and current durable state |
 | `503` | Database unavailable | Restore database connectivity before retrying |
 
-Before retrying a mutation after a connection failure, read the resulting state.
-Workflow submission and replay create new instances; blindly repeating them can
-create additional runs.
+### Retrying workflow submissions
+
+To recover a lost response, send one `Idempotency-Key` header on the **first**
+`POST /workflows` request. Save the key with the original request before sending
+it. Use an opaque value such as a UUID. Keys are case-sensitive, must match
+`[A-Za-z0-9._:-]{1,128}`, and are scoped to the authenticated actor's kind and ID
+across all definition names. Multiple keys in one request or a malformed key
+return HTTP 400.
+
+| Request | Result |
+| --- | --- |
+| First successful submission with a key | HTTP 201 with the new run summary |
+| Same actor, key, and parsed definition | HTTP 200 with the same ID and current run summary, including after completion or migration |
+| Same actor and key with a different definition | HTTP 409 with no new run |
+| New key or no key | A new run if the submitted definition is current |
+
+PostgreSQL retains the key with the run across restarts. A rolled-back submission
+leaves the key available. Concurrent retries produce one run. Changing JSON
+whitespace or object field order is safe. Keep the original definition and task
+order on retry, even if a later revision has been published.
+
+Unkeyed submissions and `POST /workflows/{id}/replay` can create additional
+runs when repeated. Reconcile their state after a connection failure. Submission
+keys do not deduplicate a handler's external effects. Continue to use
+`workflowId/executionKey` for that purpose.
 
 ## One-shot and cron scheduling
 

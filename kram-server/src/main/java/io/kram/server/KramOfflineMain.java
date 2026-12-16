@@ -11,6 +11,7 @@ import com.nimbusds.jwt.SignedJWT;
 import io.kram.engine.application.RuntimeService;
 import io.kram.engine.application.WorkflowService;
 import io.kram.engine.domain.ExecutionLimits;
+import io.kram.engine.domain.Workflow;
 import io.kram.persistence.postgres.PostgresWorkflowRepository;
 import io.kram.security.JwtAuthenticator;
 import io.kram.server.http.KramHttpServer;
@@ -110,16 +111,13 @@ public final class KramOfflineMain {
             catch (RuntimeException failure) { server.close(); http.close(); throw failure; }
             worker = new LocalWorker(client, "offline-worker", Duration.ofSeconds(30), handlers, true);
             pool = new ThreadPoolExecutor(4, 4, 0, TimeUnit.SECONDS, new ArrayBlockingQueue<>(64), Thread.ofVirtual().factory());
+            var dispatcher = new WorkerDispatcher(pool, pool.getCorePoolSize(), workflow -> safe(() -> worker.runOnce(workflow)));
             host = new RuntimeHost(runtime, null);
             timers = Executors.newScheduledThreadPool(2, Thread.ofVirtual().factory());
             timers.scheduleWithFixedDelay(() -> safe(() -> client.heartbeatWorker(lifetime)), 10, 10, TimeUnit.SECONDS);
             timers.scheduleWithFixedDelay(() -> safe(() -> {
-                var page = runtime.activeWorkflows(cursor, 100);
-                for (var workflow : page) for (int index = 0; index < 4; index++) {
-                    try { pool.execute(() -> safe(() -> worker.runOnce(workflow.id()))); }
-                    catch (java.util.concurrent.RejectedExecutionException full) { break; }
-                }
-                cursor = page.isEmpty() ? null : page.getLast().id();
+                var page = runtime.activeWorkflows(cursor, 100).stream().map(Workflow::id).toList();
+                cursor = dispatcher.dispatchPage(cursor, page);
             }), 0, 250, TimeUnit.MILLISECONDS);
         }
 

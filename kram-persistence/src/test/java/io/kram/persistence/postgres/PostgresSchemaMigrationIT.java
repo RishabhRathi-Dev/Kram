@@ -14,6 +14,7 @@ import java.util.concurrent.*;
 import static org.junit.jupiter.api.Assertions.*;
 
 class PostgresSchemaMigrationIT {
+    private static final List<Integer> VERSIONS = List.of(1, 2, 3);
     // Original V1 checksum already persisted by existing installations; it must never change.
     private static final String V1_CHECKSUM = "71a3e464ed0342e040fe81e667c718b6c3ae760f4d8107b8407a35d8c3538039";
     private static EmbeddedPostgres postgres;
@@ -32,7 +33,7 @@ class PostgresSchemaMigrationIT {
         var outbox = repository.outboxStats();
 
         repository.migrateSchema();
-        assertEquals(List.of(1, 2), versions(source));
+        assertEquals(VERSIONS, versions(source));
         assertEquals(V1_CHECKSUM, scalar(source, "SELECT checksum FROM kram_schema_versions WHERE version=1"));
         assertEquals(workflow, service.get(workflow.id()));
         assertEquals(history, service.history("legacy"));
@@ -43,12 +44,39 @@ class PostgresSchemaMigrationIT {
 
         var restarted = new PostgresWorkflowRepository(source);
         restarted.migrateSchema();
-        assertEquals(List.of(1, 2), versions(source));
+        assertEquals(VERSIONS, versions(source));
         assertEquals(updated, restarted.draft(draft.id()).orElseThrow());
         assertEquals(List.of(updated), restarted.drafts(null, 100));
         assertEquals(List.of(workflow.definition()), restarted.definitions(null, 100));
         assertEquals(workflow, restarted.find(workflow.id()).orElseThrow());
         assertEquals(outbox, restarted.outboxStats());
+    }
+
+    @Test void upgradingDraftSchemaPreservesDraftsAndSubmissionKeysSurviveRestart() throws Exception {
+        var source = source();
+        installV1(source);
+        try (var input = getClass().getResourceAsStream("/db/V2__workflow_drafts.sql")) {
+            assertNotNull(input);
+            var sql = new String(input.readAllBytes(), StandardCharsets.UTF_8).replace("\r\n", "\n");
+            execute(source, sql);
+            var checksum = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(sql.getBytes(StandardCharsets.UTF_8)));
+            execute(source, "INSERT INTO kram_schema_versions VALUES(2,'" + checksum + "')");
+        }
+        var repository = new PostgresWorkflowRepository(source);
+        var service = new WorkflowService(repository, Clock.systemUTC());
+        var draft = service.createDraft("saved", "{}", "{}", Actor.SYSTEM);
+        repository.migrateSchema();
+        assertEquals(VERSIONS, versions(source));
+        assertEquals(draft, service.draft(draft.id()));
+        var task = new TaskDefinition("a", "test", Set.of(), Map.of(), Duration.ofMinutes(1), RetryPolicy.none(), 0);
+        var definition = new WorkflowDefinition("orders", List.of(task), 1);
+        var first = service.submit(definition, Actor.SYSTEM, "request-1");
+        var restarted = new PostgresWorkflowRepository(source);
+        restarted.migrateSchema();
+        var otherService = new WorkflowService(restarted, Clock.systemUTC());
+        assertEquals(new WorkflowSubmission(first.workflow(), false), otherService.submit(definition, Actor.SYSTEM, "request-1"));
+        assertTrue(restarted.verifyAudit(first.workflow().id()));
+        assertEquals(1, restarted.outboxStats().pending());
     }
 
     @Test void migrationFailureRollsBackNewDdlAndVersionThenCanBeRetried() throws Exception {
@@ -67,12 +95,12 @@ class PostgresSchemaMigrationIT {
 
         execute(source, "DROP TRIGGER reject_second_migration ON kram_schema_versions");
         repository.migrateSchema();
-        assertEquals(List.of(1, 2), versions(source));
+        assertEquals(VERSIONS, versions(source));
         assertNotNull(scalar(source, "SELECT to_regclass('kram_drafts')::text"));
     }
 
     @Test void everyAppliedChecksumIsVerifiedBeforePendingMigrationsOrWrites() throws Exception {
-        for (int corrupted : List.of(1, 2)) {
+        for (int corrupted : VERSIONS) {
             var source = source();
             if (corrupted == 1) installV1(source);
             else new PostgresWorkflowRepository(source).migrateSchema();
@@ -88,14 +116,14 @@ class PostgresSchemaMigrationIT {
     @Test void futureAndMissingSchemaVersionsAreRejected() throws Exception {
         var future = source();
         new PostgresWorkflowRepository(future).migrateSchema();
-        execute(future, "INSERT INTO kram_schema_versions VALUES(3,'future')");
+        execute(future, "INSERT INTO kram_schema_versions VALUES(4,'future')");
         assertThrows(IllegalStateException.class, () -> new PostgresWorkflowRepository(future).migrateSchema());
-        assertEquals(List.of(1, 2, 3), versions(future));
+        assertEquals(List.of(1, 2, 3, 4), versions(future));
         var missing = source();
         new PostgresWorkflowRepository(missing).migrateSchema();
         execute(missing, "DELETE FROM kram_schema_versions WHERE version=1");
         assertThrows(IllegalStateException.class, () -> new PostgresWorkflowRepository(missing).migrateSchema());
-        assertEquals(List.of(2), versions(missing));
+        assertEquals(List.of(2, 3), versions(missing));
     }
 
     @Test void independentConcurrentStartsApplyEachMigrationOnlyOnce() throws Exception {
@@ -111,7 +139,7 @@ class PostgresSchemaMigrationIT {
             gate.countDown();
             for (var run : runs) run.get(15, TimeUnit.SECONDS);
         }
-        assertEquals(List.of(1, 2), versions(source));
+        assertEquals(VERSIONS, versions(source));
         var repository = new PostgresWorkflowRepository(source);
         assertTrue(repository.drafts(null, 100).isEmpty());
         assertTrue(repository.definitions(null, 100).isEmpty());

@@ -2,12 +2,14 @@ package io.kram.server;
 
 import io.kram.api.workflow.WorkflowApi;
 import io.kram.engine.application.WorkflowService;
+import io.kram.engine.domain.Actor;
 import io.kram.engine.domain.RetryPolicy;
 import io.kram.engine.domain.TaskDefinition;
 import io.kram.engine.domain.TaskStatus;
 import io.kram.engine.domain.WorkflowDefinition;
 import io.kram.engine.domain.WorkflowStatus;
 import io.kram.engine.port.in.TaskAssignment;
+import io.kram.engine.port.in.TaskOperations;
 import io.kram.persistence.memory.InMemoryWorkflowRepository;
 import io.kram.worker.execution.LocalWorker;
 import org.junit.jupiter.api.Test;
@@ -47,6 +49,38 @@ class LocalRuntimeIT {
         assertEquals(List.of("a", "b"), seen);
         assertEquals("COMPLETED", api.get(submitted.id()).status());
         assertEquals(Map.of("result", "ok"), engine.get(submitted.id()).tasks().get("b").output());
+    }
+
+    @Test
+    void failedManualRenewalLeavesTheAttemptForLeaseRecovery() {
+        var clock = new MutableClock();
+        var engine = new WorkflowService(new InMemoryWorkflowRepository(), clock);
+        var api = new WorkflowApi(engine);
+        var policy = new RetryPolicy(2, Duration.ZERO, 1, Duration.ZERO);
+        var definition = new WorkflowDefinition("renew", List.of(task("a", Set.of(), policy)), 1);
+        var id = api.submit(definition, Actor.SYSTEM, "renewal-test").id();
+        var timeout = new IllegalStateException("Heartbeat response lost");
+        var operations = (TaskOperations) java.lang.reflect.Proxy.newProxyInstance(getClass().getClassLoader(),
+                new Class<?>[]{TaskOperations.class}, (proxy, method, args) -> {
+                    var result = method.invoke(engine, args);
+                    if (method.getName().equals("heartbeat")) throw timeout;
+                    return result;
+                });
+        try (var worker = new LocalWorker(operations, "worker", Duration.ofSeconds(30), Map.of("echo", context -> {
+            clock.now = clock.now.plusSeconds(10);
+            context.heartbeat().run();
+            return Map.of();
+        }))) {
+            assertSame(timeout, assertThrows(IllegalStateException.class, () -> worker.runOnce(id)));
+        }
+        var current = api.submit(definition, Actor.SYSTEM, "renewal-test");
+        assertEquals(id, current.id());
+        assertEquals("RUNNING", current.taskStatuses().get("a"));
+        assertFalse(current.auditTrail().stream().anyMatch(event -> event.action().equals("FAILED")));
+        clock.now = clock.now.plusSeconds(21);
+        assertTrue(engine.claim(id, "other", Duration.ofSeconds(30)).isEmpty(), "The accepted renewal is still in force");
+        clock.now = clock.now.plusSeconds(10);
+        assertEquals(2, engine.claim(id, "other", Duration.ofSeconds(30)).orElseThrow().attempt());
     }
 
     @Test

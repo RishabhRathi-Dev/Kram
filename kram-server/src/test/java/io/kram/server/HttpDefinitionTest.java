@@ -74,6 +74,38 @@ class HttpDefinitionTest {
         }
     }
 
+    @Test void optionalSubmissionKeyRecoversTheRunWithoutRepeatingItsEffects() throws Exception {
+        try (var fixture = new Fixture()) {
+            String body = example("diamond.json");
+            String key = "orders:Batch_1.7-a";
+            String scope = "workflow:write";
+            assertEquals(403, fixture.request("POST", "/workflows", body, "workflow:read", key).statusCode());
+            for (var invalid : List.of("", "two keys", "first,second", "x".repeat(129))) {
+                assertEquals(400, fixture.request("POST", "/workflows", body, scope, invalid).statusCode());
+            }
+            assertEquals(400, fixture.request("POST", "/workflows", body, scope, key, key).statusCode());
+            fixture.assertNoRuns();
+
+            var initial = fixture.request("POST", "/workflows", body, scope, key);
+            assertEquals(201, initial.statusCode());
+            var id = JSON.read(initial.body(), WorkflowSummary.class).id();
+            var cancelled = fixture.engine.cancel(id, AUTHOR);
+            var outbox = fixture.repository.outboxStats();
+            // A different representation of the same parsed definition is a valid retry.
+            var retry = fixture.request("POST", "/workflows", JSON.write(cancelled.definition()), scope, key);
+            assertEquals(200, retry.statusCode());
+            assertEquals(WorkflowSummary.from(cancelled), JSON.read(retry.body(), WorkflowSummary.class));
+            var conflict = fixture.request("POST", "/workflows", example("parallel-loop.json"), scope, key);
+            assertEquals(409, conflict.statusCode());
+            assertTrue(conflict.body().contains("Idempotency-Key"));
+            assertFalse(conflict.body().contains(key));
+            assertEquals(outbox, fixture.repository.outboxStats());
+            assertEquals(List.of(cancelled), fixture.repository.scanWorkflows(null, 100, null, null));
+            for (int i = 0; i < 2; i++) assertEquals(201, fixture.request("/workflows", body, scope).statusCode());
+            assertEquals(2, fixture.repository.scanActive(null, 100).size());
+        }
+    }
+
     @Test void validationReportsTaskFieldDependencyAndGraphIssuesWithoutWriting() throws Exception {
         try (var fixture = new Fixture()) {
             String diamond = example("diamond.json");
@@ -264,8 +296,9 @@ class HttpDefinitionTest {
         HttpResponse<String> request(String path, String body, String scope) throws Exception {
             return request("POST", path, body, scope);
         }
-        HttpResponse<String> request(String method, String path, String body, String scope) throws Exception {
+        HttpResponse<String> request(String method, String path, String body, String scope, String... keys) throws Exception {
             var request = HttpRequest.newBuilder(base.resolve(path)).timeout(Duration.ofSeconds(10)).header("Content-Type", "application/json");
+            for (var value : keys) request.header("Idempotency-Key", value);
             if (scope != null) {
                 var jwt = new SignedJWT(new JWSHeader.Builder(JWSAlgorithm.RS256).keyID("definitions").build(), new JWTClaimsSet.Builder()
                         .issuer("test").audience("kram").subject(AUTHOR.id()).claim("actor_kind", AUTHOR.kind()).claim("scope", scope)

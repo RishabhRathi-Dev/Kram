@@ -125,6 +125,25 @@ To keep a worker available for new orders, omit `--workflow`. It scans all activ
 workflows with pagination and claims only its registered Python handler types.
 Use a separate worker identity for each concurrently running worker process.
 
+### Retry an order submission
+
+For a new order submission that you may need to retry, supply the event ID as
+the key **on the first attempt**. Run this example twice with the same operator
+token to see the same workflow ID both times.
+
+```sh
+python examples/python/submit.py --idempotency-key evt-order-1001
+```
+
+The first request creates a workflow (HTTP 201). If the response is lost, repeat
+the command with the same event, key, and operator identity. Kram returns the
+existing workflow's current summary (HTTP 200), even after completion. Changing
+the definition while reusing a key for that identity returns HTTP 409.
+
+Without `--idempotency-key`, each invocation creates a new workflow, even for the
+same event ID. Reconcile a lost response before submitting again. Adding a key
+later cannot recover an earlier unkeyed submission.
+
 ## Change a workflow and migrate existing instances
 
 Save a complete successor definition with the same name and the next revision
@@ -219,13 +238,13 @@ deduplicate receipt creation in its local state directory. That protection
 depends on retaining the same directory. A real payment, email, or inventory
 service needs an equivalent durable idempotency contract of its own.
 
-Workflow submission is not idempotent: running `submit.py` again creates another
-instance, even for the same event ID. A lost submission response must be
-reconciled before retrying. A production event adapter should keep a durable
-inbox and an event-to-workflow mapping; this small example reads one JSON event
-from a file. Each submission also gets a unique `python-order-<uuid>` definition
-name because this API stores task inputs in the definition, without a separate
-instance-input parameter.
+`submit.py` sends the optional `--idempotency-key` as the `Idempotency-Key`
+header. Keys must match `[A-Za-z0-9._:-]{1,128}`. Kram scopes each key to the
+authenticated actor's kind and ID and compares the parsed workflow definition
+on retry. Since task inputs are part of that definition, the example derives a
+stable family name from the key and order inputs. Unkeyed submissions use a
+fresh `python-order-<uuid>` name. A production event adapter should retain the
+event, key, and resulting workflow ID together.
 
 Audit polling uses the last processed sequence as its cursor. It is HTTP polling,
 not a WebSocket or server-sent event stream. Restarting the observer replays
@@ -269,9 +288,8 @@ until stopped. Its `--state-dir` selects where receipt state is retained. Use
 | Observer exits before seeing a Kafka notification | Start a fresh order, wait for `Kafka observer ready`, then start the worker. HTTP polling may already have observed completion. |
 | Migration exits with code 2 | Read the preview's blockers and revise the plan. The preview does not change instances. |
 
-Restarting an observer replays audit history. Running the submission command
-again creates a new workflow, so use the existing workflow ID when investigating
-an incomplete run.
+Restarting an observer replays audit history. Use the existing workflow ID
+when investigating an incomplete run.
 
 ## Verify the example
 

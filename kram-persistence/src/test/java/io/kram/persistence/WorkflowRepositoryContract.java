@@ -4,6 +4,7 @@ import io.kram.engine.domain.RetryPolicy;
 import io.kram.engine.domain.TaskDefinition;
 import io.kram.engine.domain.Workflow;
 import io.kram.engine.domain.WorkflowDefinition;
+import io.kram.engine.domain.WorkflowSubmission;
 import io.kram.engine.domain.Actor;
 import io.kram.engine.domain.MigrationPlan;
 import io.kram.engine.domain.TaskStatus;
@@ -34,6 +35,75 @@ import static org.junit.jupiter.api.Assertions.*;
 /** Reuse these storage semantics for every future repository implementation. */
 public abstract class WorkflowRepositoryContract extends AuthoringRepositoryContract {
     protected abstract WorkflowRepository repository();
+
+    @Test void concurrentKeyedSubmissionsProduceOneRunAndOneDispatch() throws Exception {
+        var repository = (RuntimeRepository) repository();
+        var created = new AtomicInteger();
+        var service = new WorkflowService(repository, Clock.systemUTC(), ExecutionLimits.UNLIMITED,
+                (before, after, action) -> created.incrementAndGet());
+        var definition = workflow().definition();
+        var start = new CountDownLatch(1);
+        try (var pool = Executors.newFixedThreadPool(6)) {
+            var attempts = new java.util.ArrayList<java.util.concurrent.Future<WorkflowSubmission>>();
+            for (int i = 0; i < 6; i++) attempts.add(pool.submit(() -> {
+                start.await();
+                return service.submit(definition, Actor.SYSTEM, "order-1");
+            }));
+            start.countDown();
+            var run = attempts.getFirst().get(10, TimeUnit.SECONDS).workflow();
+            int winners = 0;
+            for (var attempt : attempts) {
+                var result = attempt.get(10, TimeUnit.SECONDS);
+                if (result.created()) winners++;
+                assertEquals(run, result.workflow());
+            }
+            assertEquals(1, winners);
+            assertEquals(List.of(run), repository.scanActive(null, 100));
+            assertEquals(1, run.auditTrail().size());
+        }
+        assertEquals(1, created.get());
+        assertEquals(1, repository.outboxStats().pending());
+        assertEquals(1, service.history(definition.name()).size());
+    }
+
+    @Test void keysAreScopedByActorAndOnlySuccessfulSubmissionsConsumeThem() {
+        var repository = (RuntimeRepository) repository();
+        var service = new WorkflowService(repository, Clock.systemUTC());
+        var original = workflow().definition();
+        var actor = new Actor("service", "orders");
+        var invalid = new WorkflowDefinition(original.name(), original.tasks(), 1, 2, null);
+        assertThrows(IllegalArgumentException.class, () -> service.submit(invalid, actor, "order-1"));
+        var accepted = service.submit(original, actor, "order-1");
+        assertTrue(accepted.created());
+        var changed = new WorkflowDefinition(original.name(), original.tasks(), 2);
+        var other = new WorkflowDefinition("different", original.tasks(), 1);
+        assertThrows(ConcurrentModificationException.class, () -> service.submit(changed, actor, "order-1"));
+        assertThrows(ConcurrentModificationException.class, () -> service.submit(other, actor, "order-1"));
+        assertTrue(service.history(other.name()).isEmpty());
+        assertEquals(new WorkflowSubmission(accepted.workflow(), false), service.submit(original, actor, "order-1"));
+        assertTrue(service.submit(original, actor, "order-2").created());
+        assertTrue(service.submit(original, new Actor("human", "orders"), "order-1").created());
+        assertTrue(service.submit(original, new Actor("service", "billing"), "order-1").created());
+        assertEquals(4, repository.scanActive(null, 100).size());
+        assertEquals(4, repository.outboxStats().pending());
+    }
+
+    @Test void retriesMatchOriginalDefinitionAndReturnCurrentRunAfterMigrationAndCancellation() {
+        var repository = (RuntimeRepository) repository();
+        var service = new WorkflowService(repository, Clock.systemUTC());
+        var original = workflow().definition();
+        var submitted = service.submit(original, Actor.SYSTEM, "request").workflow();
+        var next = new WorkflowDefinition(original.name(), original.tasks(), 1, 2, null);
+        service.publish(next, new MigrationPlan(Map.of("a", MigrationPlan.Node.keep("a")), null), Actor.SYSTEM);
+        var cancelled = service.cancel(submitted.id(), Actor.SYSTEM);
+        var before = repository.outboxStats();
+        assertEquals(2, cancelled.definition().revision());
+        assertEquals(new WorkflowSubmission(cancelled, false), service.submit(original, Actor.SYSTEM, "request"));
+        assertThrows(ConcurrentModificationException.class, () -> service.submit(next, Actor.SYSTEM, "request"));
+        assertThrows(IllegalArgumentException.class, () -> service.submit(original, Actor.SYSTEM, "fresh"));
+        assertEquals(List.of(cancelled), repository.scanWorkflows(null, 100, null, null));
+        assertEquals(before, repository.outboxStats());
+    }
 
     @Test void administrationListsTerminalRunsAndUpdatesSchedulesWithVersionChecks() {
         var repository = (RuntimeRepository) repository();
@@ -543,5 +613,40 @@ public abstract class WorkflowRepositoryContract extends AuthoringRepositoryCont
     private static Workflow workflow() {
         var task = new TaskDefinition("a", "test", Set.of(), Map.of(), Duration.ofMinutes(1), RetryPolicy.none(), 0);
         return Workflow.create(UUID.randomUUID(), new WorkflowDefinition("contract", List.of(task), 1), Instant.now());
+    }
+
+    @Test
+    void claimsSkipFullHandlerTypesWithoutBypassingWorkerLimitsOrCapabilities() {
+        var repository = (RuntimeRepository) repository();
+        var clock = Clock.fixed(Instant.parse("2026-12-12T10:00:00Z"), ZoneOffset.UTC);
+        var service = new WorkflowService(repository, clock, new ExecutionLimits(1, Map.of("slow", 1)),
+                io.kram.engine.port.out.WorkflowObserver.NONE);
+        var lease = Duration.ofMinutes(1);
+        var slow = new TaskDefinition("a", "slow", Set.of(), Map.of(), lease, RetryPolicy.none(), 10);
+        var first = service.submit(new WorkflowDefinition("occupy-slot", List.of(slow), 1));
+        var held = service.claim(first.id(), "busy", lease).orElseThrow();
+        var run = service.submit(new WorkflowDefinition("parallel", List.of(slow,
+                new TaskDefinition("b", "review", Set.of(), Map.of(), lease, RetryPolicy.none(), 9, "human"),
+                new TaskDefinition("c", "other", Set.of(), Map.of(), lease, RetryPolicy.none(), 5),
+                new TaskDefinition("d", "fast", Set.of(), Map.of(), lease, RetryPolicy.none(), 1),
+                new TaskDefinition("e", "preferred", Set.of(), Map.of(), lease, RetryPolicy.none(), 8)), 5));
+        var worker = new Actor("machine", "filtered");
+        var before = repository.outboxStats();
+        assertTrue(service.claim(run.id(), "busy", lease).isEmpty());
+        assertTrue(service.claim(run.id(), worker, Set.of("machine"), Set.of("slow"), lease).isEmpty());
+        assertEquals(run, service.get(run.id()));
+        assertEquals(before, repository.outboxStats());
+
+        assertEquals("e", service.claim(run.id(), "wildcard", lease).orElseThrow().task().id());
+        assertEquals("d", service.claim(run.id(), worker, Set.of("machine"), Set.of("slow", "fast"), lease).orElseThrow().task().id());
+        var state = service.get(run.id());
+        assertEquals(0, state.tasks().get("a").attempt());
+        assertEquals(TaskStatus.SCHEDULED, state.tasks().get("a").status());
+        assertEquals(2, state.auditTrail().stream().filter(event -> event.action().equals("CLAIMED")).count());
+        assertEquals(before.pending() + 2, repository.outboxStats().pending());
+
+        service.start(first.id(), "a", held.lease().token());
+        service.complete(first.id(), "a", held.lease().token(), Map.of());
+        assertEquals("a", service.claim(run.id(), "busy", lease).orElseThrow().task().id());
     }
 }
